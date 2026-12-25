@@ -17,6 +17,7 @@ import httpx
 from claimguard.fixtures import RepairCostBucket
 from claimguard.schemas.approval import ApprovalDecision
 from claimguard.schemas.claim import DamageCategory, PolicyRecord, PriorClaim
+from claimguard.tracing.otel import inject_trace_headers, mark_error, tool_span
 
 
 class ClaimsSystemError(Exception):
@@ -57,22 +58,46 @@ class ClaimsSystemClient:
     ) -> None:
         self._client = httpx.AsyncClient(base_url=base_url, timeout=timeout, transport=transport)
 
+    async def _request(
+        self,
+        operation: str,
+        method: str,
+        url: str,
+        *,
+        json: dict[str, object] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> httpx.Response:
+        """Every call goes through here: one `tool.claims_system.<operation>` span,
+        with `traceparent` sent so the claims system's own spans join the trace."""
+        with tool_span(operation, **{"http.request.method": method, "url.path": url}) as span:
+            try:
+                resp = await self._client.request(
+                    method, url, json=json, headers=inject_trace_headers(dict(headers or {}))
+                )
+            except httpx.HTTPError as exc:
+                mark_error(span, exc)
+                raise
+            span.set_attribute("http.response.status_code", resp.status_code)
+            return resp
+
     async def get_policy(self, policy_number: str) -> PolicyRecord:
-        resp = await self._client.get(f"/policies/{policy_number}")
+        resp = await self._request("get_policy", "GET", f"/policies/{policy_number}")
         if resp.status_code == 404:
             raise NotFoundError(f"unknown policy_number {policy_number!r}")
         resp.raise_for_status()
         return PolicyRecord.model_validate(resp.json())
 
     async def get_prior_claims(self, claimant_id: str) -> list[PriorClaim]:
-        resp = await self._client.get(f"/claimants/{claimant_id}/prior-claims")
+        resp = await self._request(
+            "get_prior_claims", "GET", f"/claimants/{claimant_id}/prior-claims"
+        )
         if resp.status_code == 404:
             raise NotFoundError(f"unknown claimant_id {claimant_id!r}")
         resp.raise_for_status()
         return [PriorClaim.model_validate(item) for item in resp.json()]
 
     async def get_repair_cost_benchmarks(self) -> dict[DamageCategory, RepairCostBucket]:
-        resp = await self._client.get("/benchmarks/repair-cost")
+        resp = await self._request("get_repair_cost_benchmarks", "GET", "/benchmarks/repair-cost")
         resp.raise_for_status()
         return {
             DamageCategory(key): RepairCostBucket.model_validate(value)
@@ -80,7 +105,7 @@ class ClaimsSystemClient:
         }
 
     async def get_decision_status(self, claim_id: str) -> dict[str, object]:
-        resp = await self._client.get(f"/claims/{claim_id}")
+        resp = await self._request("get_decision_status", "GET", f"/claims/{claim_id}")
         if resp.status_code == 404:
             raise NotFoundError(f"unknown claim_id {claim_id!r}")
         resp.raise_for_status()
@@ -97,7 +122,9 @@ class ClaimsSystemClient:
         payout_usd: float | None = None,
         actor: str = "unspecified-human",
     ) -> DecisionRecord:
-        resp = await self._client.post(
+        resp = await self._request(
+            "submit_decision",
+            "POST",
             f"/claims/{claim_id}/decision",
             json={
                 "run_id": run_id,

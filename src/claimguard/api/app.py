@@ -24,6 +24,7 @@ from claimguard.llm.client import LLMClient
 from claimguard.llm.fallback import build_default_chain
 from claimguard.llm.provider_settings import ProviderSettings
 from claimguard.tools.claims_system import ClaimsSystemClient
+from claimguard.tracing.otel import configure_tracing, flush_tracing, instrument_app
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +55,7 @@ def create_app(
     pass a scripted LLM and an in-process claims system instead.
     """
     settings = settings or get_settings()
+    configure_tracing(settings.otel_service_name, settings.otel_exporter_otlp_endpoint)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -73,6 +75,7 @@ def create_app(
             orchestrator = Orchestrator(
                 runner, run_claims, max_concurrent_runs=settings.max_concurrent_runs
             )
+            stack.callback(flush_tracing)
             interrupted = orchestrator.recover_interrupted_runs()
             if interrupted:
                 log.warning("ended %d run(s) interrupted by the last shutdown", len(interrupted))
@@ -92,6 +95,7 @@ def create_app(
         ),
     )
     app.state.settings = settings
+    instrument_app(app)
     app.include_router(claim_routes.router)
     app.include_router(run_routes.router)
 

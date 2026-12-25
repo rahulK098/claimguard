@@ -32,7 +32,9 @@ CREATE TABLE IF NOT EXISTS runs (
     source_run_id TEXT,
     ground_truth TEXT,
     recommendation TEXT,
-    error TEXT
+    error TEXT,
+    trace_id TEXT,
+    span_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS steps (
@@ -89,5 +91,6 @@ def connect(db_path: Path) -> sqlite3.Connection:
 def _migrate(conn: sqlite3.Connection) -> None:
     """Columns added after a table first shipped; CREATE IF NOT EXISTS won't add them."""
     columns = {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
-    if "error" not in columns:
-        conn.execute("ALTER TABLE runs ADD COLUMN error TEXT")
+    for column in ("error", "trace_id", "span_id"):
+        if column not in columns:
+            conn.execute(f"ALTER TABLE runs ADD COLUMN {column} TEXT")

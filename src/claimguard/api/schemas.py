@@ -81,6 +81,7 @@ class RunView(BaseModel):
     started_at: str
     ended_at: str | None
     error: str | None
+    trace_id: str | None = Field(description="The run's OpenTelemetry trace id (Jaeger).")
 
     @classmethod
     def of(cls, record: RunRecord) -> RunView:
@@ -100,6 +101,7 @@ class RunView(BaseModel):
             started_at=record.started_at,
             ended_at=record.ended_at,
             error=record.error,
+            trace_id=record.trace_id,
         )
 
 

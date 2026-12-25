@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     )
     fixtures_dir: Path = Field(default=Path("data/claims"))
     benchmarks_path: Path = Field(default=Path("data/benchmarks/repair_costs.json"))
+    otel_exporter_otlp_endpoint: str | None = Field(
+        default=None, validation_alias="OTEL_EXPORTER_OTLP_ENDPOINT"
+    )
 
 
 @lru_cache

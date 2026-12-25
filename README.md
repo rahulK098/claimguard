@@ -8,7 +8,7 @@
 
 > A bounded, observable, replayable multi-agent claims triage system — that never pays out without a human.
 
-**Status:** in progress. The agent graph, its guards, the human gate and the orchestrator API are built; tracing is next. See [Build status](#build-status).
+**Status:** in progress. The agent graph, its guards, the human gate, the orchestrator API and tracing are built; deterministic replay is next. See [Build status](#build-status).
 
 ClaimGuard is a supervised multi-agent graph that triages synthetic auto-insurance claims. The interesting part is not the agents; it is the control plane around them. It is designed to be:
 
@@ -33,6 +33,7 @@ Then submit a claim, and approve it once it parks at the human gate:
 curl -X POST "localhost:8000/claims?wait=true" -H 'content-type: application/json' -d '{"fixture_id":"CLM-003"}'
 curl -X POST localhost:8000/claims/CLM-003/approve -H 'content-type: application/json' -d '{"actor":"you"}'
 curl localhost:8001/claims/CLM-003    # the claims system now holds the decision
+curl localhost:8000/claims/CLM-003/trace   # the whole run as JSON, with a link to it in Jaeger
 ```
 
 Or without Docker: `uv sync`, then `uv run claimguard batch --category clean --decide` runs the 10 clean claims with the mock claims system in-process.
@@ -49,7 +50,7 @@ ClaimGuard talks to whichever LLM provider is configured — Azure OpenAI, Anthr
 | 3 — Multi-provider LLM client with recording, replay and fake clients | done |
 | 4 — LangGraph supervisor, ceilings in code, human approval gate | done |
 | 5 — Orchestrator API and batch runner | done |
-| 6 — OpenTelemetry spans for every node, LLM call and tool call | planned |
+| 6 — OpenTelemetry spans for every node, LLM call and tool call | done |
 | 7 — Deterministic replay and adversarial scenario suite | planned |
 | 8 — Full 30-claim run with accuracy and cost report | planned |
 
