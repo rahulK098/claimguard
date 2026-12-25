@@ -63,6 +63,10 @@ class Settings(BaseSettings):
         default=None, alias="OTEL_EXPORTER_OTLP_ENDPOINT"
     )
     otel_service_name: str = Field(default="claimguard-api", alias="OTEL_SERVICE_NAME")
+    jaeger_ui_url: str | None = Field(
+        default="http://localhost:16686",
+        description="Base URL of the Jaeger UI, for the link in each exported trace.",
+    )
 
 
 @lru_cache

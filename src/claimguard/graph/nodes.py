@@ -8,19 +8,22 @@ which counts it, appends it to ``node_path`` and writes one row to the
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol, TypeVar
 
+from langgraph.errors import GraphInterrupt
 from langgraph.types import interrupt
+from opentelemetry.trace import Span, SpanKind
 from pydantic import BaseModel, ValidationError
 
 from claimguard.graph import prompts
 from claimguard.graph.guards import Limits, may_call_llm
 from claimguard.graph.state import ClaimState, GateDecision
 from claimguard.graph.supervisor import Node, route
-from claimguard.llm.client import LLMClient, ProviderCallError
+from claimguard.llm.client import LLMClient, LLMResult, ProviderCallError
 from claimguard.llm.fallback import AllProvidersExhaustedError
 from claimguard.schemas.approval import ApprovalDecision
 from claimguard.schemas.claim import PolicyRecord, PriorClaim
@@ -39,6 +42,7 @@ from claimguard.schemas.handoffs import (
 from claimguard.schemas.state import RunStatus, TerminalReason
 from claimguard.store.runs import RunStore
 from claimguard.tools.claims_system import ClaimsSystemClient, DecisionRejectedError, NotFoundError
+from claimguard.tracing.otel import mark_error, tracer
 
 T = TypeVar("T", bound=BaseModel)
 Update = dict[str, Any]
@@ -116,19 +120,22 @@ class Nodes:
 
         async def wrapped(state: ClaimState) -> Update:
             entered_at = datetime.now(UTC).isoformat()
-            update = await fn(state)
-            update["step_count"] = state.step_count + 1
-            update["node_path"] = [*state.node_path, name.value]
-            after = state.model_copy(update=update)
-            self._d.store.record_step(
-                run_id=state.run_id,
-                step_index=state.step_count,
-                node=name.value,
-                entered_at=entered_at,
-                state_before=state.model_dump(mode="json"),
-                state_after=after.model_dump(mode="json"),
-                decision=_decision_of(name, after),
-            )
+            with _node_span(name, state) as span:
+                update = await fn(state)
+                update["step_count"] = state.step_count + 1
+                update["node_path"] = [*state.node_path, name.value]
+                after = state.model_copy(update=update)
+                decision = _decision_of(name, after)
+                _annotate_node_span(span, decision)
+                self._d.store.record_step(
+                    run_id=state.run_id,
+                    step_index=state.step_count,
+                    node=name.value,
+                    entered_at=entered_at,
+                    state_before=state.model_dump(mode="json"),
+                    state_after=after.model_dump(mode="json"),
+                    decision=decision,
+                )
             return update
 
         return wrapped
@@ -158,7 +165,10 @@ class Nodes:
             attempt += 1
             calls += 1
             try:
-                result = await llm.parse(
+                result = await self._traced_parse(
+                    llm,
+                    run_id=state.run_id,
+                    attempt=attempt,
                     node=node.value,
                     system=system,
                     user=user,
@@ -199,6 +209,51 @@ class Nodes:
                 "output_tokens": tokens_out,
             },
         )
+
+    async def _traced_parse(
+        self,
+        llm: LLMClient,
+        *,
+        run_id: str,
+        attempt: int,
+        node: str,
+        system: str,
+        user: str,
+        output_model: type[T],
+        effort: str,
+    ) -> LLMResult[T]:
+        """One attempt, as an `llm.call` span with tokens, cost and stop reason."""
+        with tracer().start_as_current_span(
+            "llm.call",
+            kind=SpanKind.CLIENT,
+            attributes={
+                "claimguard.run_id": run_id,
+                "claimguard.node": node,
+                "claimguard.attempt": attempt,
+            },
+            record_exception=False,
+            set_status_on_exception=False,
+        ) as span:
+            try:
+                result = await llm.parse(
+                    node=node, system=system, user=user, output_model=output_model, effort=effort
+                )
+            except Exception as exc:
+                mark_error(span, exc)
+                raise
+            span.set_attributes(
+                {
+                    "gen_ai.system": result.provider,
+                    "gen_ai.response.model": result.model,
+                    "gen_ai.usage.input_tokens": result.input_tokens,
+                    "gen_ai.usage.output_tokens": result.output_tokens,
+                    "gen_ai.response.finish_reasons": [result.stop_reason],
+                    "claimguard.cost_usd": result.cost_usd,
+                    "claimguard.cost_priced": result.cost_priced,
+                    "claimguard.latency_ms": result.latency_ms,
+                }
+            )
+            return result
 
     # --- agents -----------------------------------------------------------
 
@@ -406,6 +461,8 @@ class Nodes:
             "node_path": [*state.node_path, Node.TERMINATE.value],
         }
         after = state.model_copy(update=update)
+        with _node_span(Node.TERMINATE, state) as span:
+            span.set_attribute("claimguard.terminal_reason", decided.reason.value)
         self._d.store.record_step(
             run_id=state.run_id,
             step_index=state.step_count,
@@ -441,3 +498,40 @@ def _decision_of(node: Node, state: ClaimState) -> dict[str, object] | None:
             "status": state.status.value,
         }
     return None
+
+
+@contextmanager
+def _node_span(node: Node, state: ClaimState) -> Iterator[Span]:
+    """`graph.node.<name>`. A pause at the human gate raises LangGraph's
+    interrupt: that is the gate working, so it is noted, not marked an error."""
+    with tracer().start_as_current_span(
+        f"graph.node.{node.value}",
+        attributes={
+            "claimguard.run_id": state.run_id,
+            "claimguard.node": node.value,
+            "claimguard.step_index": state.step_count,
+        },
+        record_exception=False,
+        set_status_on_exception=False,
+    ) as span:
+        try:
+            yield span
+        except GraphInterrupt:
+            span.set_attribute("claimguard.parked_at_gate", True)
+            raise
+        except Exception as exc:
+            mark_error(span, exc)
+            raise
+
+
+def _annotate_node_span(span: Span, decision: dict[str, object] | None) -> None:
+    """What the step decided, in a form Jaeger can search on."""
+    if not decision:
+        return
+    failure = decision.get("llm_failure")
+    if isinstance(failure, dict):
+        span.set_attribute("claimguard.llm_failure", str(failure.get("kind")))
+    for key in ("decision", "send_back_reason", "status", "damage_category"):
+        value = decision.get(key)
+        if isinstance(value, str | bool | int | float):
+            span.set_attribute(f"claimguard.{key}", value)

@@ -32,6 +32,7 @@ from claimguard.llm.providers.openai_compatible import (
     OpenAICompatibleClient,
     OpenAICompatibleConfig,
 )
+from claimguard.tracing.otel import mark_error, tracer
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -79,13 +80,25 @@ class FallbackLLMClient:
     ) -> LLMResult[T]:
         attempts: list[ProviderAttempt] = []
         for name, client in self._providers:
-            try:
-                return await client.parse(
-                    node=node, system=system, user=user, output_model=output_model, effort=effort
-                )
-            except ProviderCallError as exc:
-                attempts.append(ProviderAttempt(name, str(exc)))
-                continue
+            # One span per provider tried, so Jaeger shows where a call fell through.
+            with tracer().start_as_current_span(
+                "llm.provider",
+                attributes={"gen_ai.system": name},
+                record_exception=False,
+                set_status_on_exception=False,
+            ) as span:
+                try:
+                    return await client.parse(
+                        node=node,
+                        system=system,
+                        user=user,
+                        output_model=output_model,
+                        effort=effort,
+                    )
+                except ProviderCallError as exc:
+                    mark_error(span, exc)
+                    attempts.append(ProviderAttempt(name, str(exc)))
+                    continue
         raise AllProvidersExhaustedError(attempts)
 
     async def aclose(self) -> None:

@@ -11,6 +11,8 @@ from __future__ import annotations
 import logging
 import sqlite3
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from types import TracebackType
 from typing import Self
@@ -20,6 +22,9 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.types import Command
+from opentelemetry import trace
+from opentelemetry.context import Context
+from opentelemetry.trace import Link, NonRecordingSpan, Span, SpanContext, TraceFlags
 
 from claimguard.config import Settings
 from claimguard.graph.builder import ClaimGraph, build_graph
@@ -37,6 +42,7 @@ from claimguard.store.db import connect
 from claimguard.store.runs import RunRecord, RunStore
 from claimguard.store.steps import LlmCallStore
 from claimguard.tools.claims_system import ClaimsSystemClient
+from claimguard.tracing.otel import mark_error, span_id_hex, trace_id_hex, tracer
 
 log = logging.getLogger(__name__)
 
@@ -207,15 +213,69 @@ class ClaimRunner:
         ``running`` forever. It now ends in manual review with reason
         ``error`` and the message kept on the row.
         """
-        try:
-            await self.graph.ainvoke(graph_input, self._config(run_id))
-        except Exception as exc:
-            log.exception("run %s raised; ending it in manual review", run_id)
-            self.runs.mark_error(run_id, f"{type(exc).__name__}: {exc}")
-            record = self.runs.get_run(run_id)
-            assert record is not None
+        resuming = isinstance(graph_input, Command)
+        with self._run_span(run_id, resuming=resuming) as span:
+            try:
+                await self.graph.ainvoke(graph_input, self._config(run_id))
+            except Exception as exc:
+                log.exception("run %s raised; ending it in manual review", run_id)
+                mark_error(span, exc)
+                self.runs.mark_error(run_id, f"{type(exc).__name__}: {exc}")
+                record = self.runs.get_run(run_id)
+                assert record is not None
+                return record
+            record = await self._sync_run_row(run_id)
+            span.set_attributes(
+                {
+                    "claimguard.status": record.status.value,
+                    "claimguard.terminal_reason": (
+                        record.terminal_reason.value if record.terminal_reason else ""
+                    ),
+                    "claimguard.recommendation": record.recommendation or "",
+                    "claimguard.llm_calls": record.llm_calls,
+                    "claimguard.cost_usd": record.cost_usd,
+                    "claimguard.step_count": record.step_count,
+                }
+            )
             return record
-        return await self._sync_run_row(run_id)
+
+    @contextmanager
+    def _run_span(self, run_id: str, *, resuming: bool) -> Iterator[Span]:
+        """One trace per run, however long the human takes.
+
+        Starting a run opens `claim.run` as a new trace root (not a child of
+        the HTTP request that submitted it, which is linked instead) and
+        stores its ids on the run row. The human's decision, possibly hours
+        later and in another process, opens `claim.resume` as a child of that
+        stored root, so both halves of the run are one trace in Jaeger.
+        """
+        current = trace.get_current_span().get_span_context()
+        links = [Link(current)] if current.is_valid else []
+        parent = Context()
+        stored = self.runs.get_trace_parent(run_id) if resuming else None
+        if stored is not None:
+            root = SpanContext(
+                trace_id=int(stored[0], 16),
+                span_id=int(stored[1], 16),
+                is_remote=True,
+                trace_flags=TraceFlags(TraceFlags.SAMPLED),
+            )
+            parent = trace.set_span_in_context(NonRecordingSpan(root))
+        record = self.runs.get_run(run_id)
+        with tracer().start_as_current_span(
+            "claim.resume" if resuming else "claim.run",
+            context=parent,
+            links=links,
+            attributes={
+                "claimguard.run_id": run_id,
+                "claimguard.claim_id": record.claim_id if record else "",
+            },
+            record_exception=False,
+            set_status_on_exception=False,
+        ) as span:
+            if not resuming:
+                self.runs.set_trace(run_id, trace_id_hex(span), span_id_hex(span))
+            yield span
 
     def _require_parked(self, run_id: str) -> RunRecord:
         record = self.runs.get_run(run_id)

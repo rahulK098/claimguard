@@ -72,6 +72,15 @@ All notable changes to this project are documented here, following [Keep a Chang
 - `env.example`: the `/data` database paths are commented out (Docker Compose sets them; locally they pointed outside the repo), and `CLAIMGUARD_MAX_CONCURRENT_RUNS` added.
 - Docs (local): ADR-0014, `runbook.md`, `api/README.md` for every orchestrator endpoint, regenerated OpenAPI, guarantees 5 and 7, architecture, data model and testing updated.
 
+**Phase 6 — OpenTelemetry tracing and trace export:**
+- `claimguard.tracing.otel` — tracer provider setup (OTLP/HTTP export when `OTEL_EXPORTER_OTLP_ENDPOINT` is set; spans still created without it, so every run gets a trace id), FastAPI instrumentation for both services (health checks and per-message ASGI spans excluded), and span helpers.
+- One trace per run: `claim.run` is a new trace root whose ids are stored on the run row (new `runs.trace_id` / `runs.span_id` columns, migrated), and the human's decision opens `claim.resume` as its child, so a run that waits hours for a human is still one trace. The HTTP request that started a run is linked rather than made its parent.
+- Spans for every node (`graph.node.<name>`; the gate's pause is noted as `parked_at_gate`, not an error), every LLM attempt (`llm.call`, with GenAI provider/model/token attributes plus cost and latency), every provider the fallback chain tries (`llm.provider`), and every claims-system call (`tool.claims_system.<operation>`). The claims-system client sends `traceparent`, so the claims system's server spans join the run's trace.
+- `GET /claims/{id}/trace` and `claimguard trace <run_id> [--out file]` — the whole run as one JSON document from SQLite: run row, every step with state before and after, every LLM request and response, approvals, decision of record, and a link to the Jaeger trace. Run views now carry `trace_id`. New setting `CLAIMGUARD_JAEGER_UI_URL`.
+- 8 new tests (239 passed), asserting the span tree itself against an in-memory exporter, including propagation into the claims system and the resume continuing the trace. The test session installs that exporter first, so tests never export to an endpoint named in a developer's `.env`.
+- Verified live under `docker compose up --build` with Groq: traces in Jaeger spanning both services, approve and reject both continuing the run's trace.
+- Docs (local): ADR-0008, runbook Jaeger section, trace endpoint in `api/README.md`, architecture span tree, data model and testing updated.
+
 **Branding:**
 - `assets/logo.png` — the project logo, and displayed at the top of `README.md`.
 

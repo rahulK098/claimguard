@@ -20,6 +20,7 @@ from claimguard.config import Settings
 from claimguard.fixtures import load_all_fixtures, load_fixture_by_id
 from claimguard.schemas.approval import ApprovalDecision, ApprovalRequest
 from claimguard.schemas.claim import ClaimFixture, ClaimInput, ClaimOutcome
+from claimguard.tracing.export import TraceDocument, export_trace
 
 router = APIRouter(prefix="/claims", tags=["claims"])
 
@@ -107,6 +108,28 @@ async def get_claim(claim_id: str, orchestrator: OrchestratorDep) -> ClaimView:
         claim_id=claim_id,
         latest_run=RunView.of(latest),
         decision_of_record=await orchestrator.decision_of_record(claim_id),
+    )
+
+
+@router.get("/{claim_id}/trace", response_model=TraceDocument)
+async def get_trace(
+    claim_id: str,
+    orchestrator: OrchestratorDep,
+    settings: SettingsDep,
+    run_id: Annotated[str | None, Query(description="Defaults to the claim's latest run.")] = None,
+) -> TraceDocument:
+    """The whole run as one JSON document: steps, LLM calls, approvals, and the
+    decision of record. Read from SQLite, so it works with Jaeger down."""
+    runs = orchestrator.runner.runs
+    record = runs.get_run(run_id) if run_id else runs.latest_run(claim_id)
+    if record is None or record.claim_id != claim_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"no run for claim {claim_id}")
+    document = export_trace(
+        orchestrator.runner.conn, record.run_id, jaeger_ui_url=settings.jaeger_ui_url
+    )
+    assert document is not None
+    return document.model_copy(
+        update={"decision_of_record": await orchestrator.decision_of_record(claim_id)}
     )
 
 

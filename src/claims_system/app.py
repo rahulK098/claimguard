@@ -17,6 +17,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 
 from claimguard.fixtures import RepairCostBucket
 from claimguard.schemas.claim import DamageCategory, PolicyRecord, PriorClaim
+from claimguard.tracing.otel import configure_tracing, instrument_app
 from claims_system import __version__
 from claims_system.auth import verify_approval_id
 from claims_system.config import Settings, get_settings
@@ -44,6 +45,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if isinstance(store, DecisionStore):
                 store.close()
 
+    # Its server spans join the orchestrator's trace through the `traceparent`
+    # header the orchestrator's client sends.
+    configure_tracing("claims-system", settings.otel_exporter_otlp_endpoint)
+
     app = FastAPI(
         title="Claims System (mock)",
         version=__version__,
@@ -56,6 +61,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "one -- see docs/adr/0007-hmac-approval-gate.md."
         ),
     )
+
+    instrument_app(app)
 
     def get_data() -> ClaimsSystemData:
         data = runtime["data"]

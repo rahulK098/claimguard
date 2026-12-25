@@ -3,6 +3,7 @@
     claimguard run CLM-001 --decide
     claimguard batch --category clean --decide
     claimguard report
+    claimguard trace run-0123456789ab --out traces/clm-001.json
     claimguard export-openapi
 
 By default the mock claims system runs in-process (no Docker needed); pass
@@ -41,6 +42,8 @@ from claimguard.schemas.state import RunStatus
 from claimguard.store.db import connect
 from claimguard.store.runs import RunRecord
 from claimguard.tools.claims_system import ClaimsSystemClient
+from claimguard.tracing.export import export_trace
+from claimguard.tracing.otel import configure_tracing, flush_tracing
 
 app = typer.Typer(help="ClaimGuard: bounded, human-gated claims triage.", no_args_is_help=True)
 
@@ -92,6 +95,7 @@ async def _claims_client(settings: Settings, url: str | None) -> AsyncIterator[C
 async def _run_fixtures(
     fixtures: list[ClaimFixture], *, settings: Settings, claims_url: str | None, decide: bool
 ) -> list[tuple[ClaimFixture, RunRecord]]:
+    configure_tracing(settings.otel_service_name, settings.otel_exporter_otlp_endpoint)
     llm = build_llm()
     if isinstance(llm, FallbackLLMClient):
         typer.echo(f"providers, in fallback order: {', '.join(llm.provider_names)}")
@@ -121,6 +125,7 @@ async def _run_fixtures(
         aclose = getattr(llm, "aclose", None)
         if aclose is not None:
             await aclose()
+        flush_tracing()
     return results
 
 
@@ -198,6 +203,30 @@ def report(db: Db = None) -> None:
     finally:
         conn.close()
     typer.echo(json.dumps(out, indent=2))
+
+
+@app.command("trace")
+def trace_cmd(
+    run_id: Annotated[str, typer.Argument(help="The run to export.")],
+    out: Annotated[Path | None, typer.Option(help="Write to this file instead of stdout.")] = None,
+    db: Db = None,
+) -> None:
+    """Export one run as a JSON trace document (steps, LLM calls, approvals)."""
+    settings = _settings(db)
+    conn = connect(settings.db_path)
+    try:
+        document = export_trace(conn, run_id, jaeger_ui_url=settings.jaeger_ui_url)
+    finally:
+        conn.close()
+    if document is None:
+        raise typer.BadParameter(f"no run {run_id} in {settings.db_path}", param_hint="RUN_ID")
+    text = document.model_dump_json(indent=2)
+    if out is None:
+        typer.echo(text)
+        return
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(text + "\n", encoding="utf-8")
+    typer.echo(f"wrote {out}")
 
 
 @app.command("export-openapi")

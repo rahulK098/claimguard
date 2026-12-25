@@ -40,6 +40,7 @@ class RunRecord:
     ended_at: str | None
     ground_truth: str | None = None
     error: str | None = None
+    trace_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -57,7 +58,7 @@ class StepRecord:
 _RUN_COLUMNS = (
     "run_id, claim_id, status, terminal_reason, step_count, llm_calls, cost_usd, "
     "input_tokens, output_tokens, node_path_json, recommendation, started_at, ended_at, "
-    "ground_truth, error"
+    "ground_truth, error, trace_id"
 )
 
 
@@ -78,6 +79,7 @@ def _run_record(row: Any) -> RunRecord:  # a sqlite3 row; columns as in _RUN_COL
         ended_at=row[12],
         ground_truth=row[13],
         error=row[14],
+        trace_id=row[15],
     )
 
 
@@ -129,6 +131,21 @@ class RunStore:
             ),
         )
         self._conn.commit()
+
+    def set_trace(self, run_id: str, trace_id: str, span_id: str) -> None:
+        """The run's OpenTelemetry trace, and its root span (the resume's parent)."""
+        self._conn.execute(
+            "UPDATE runs SET trace_id=?, span_id=? WHERE run_id=?", (trace_id, span_id, run_id)
+        )
+        self._conn.commit()
+
+    def get_trace_parent(self, run_id: str) -> tuple[str, str] | None:
+        row = self._conn.execute(
+            "SELECT trace_id, span_id FROM runs WHERE run_id = ?", (run_id,)
+        ).fetchone()
+        if row is None or row[0] is None or row[1] is None:
+            return None
+        return str(row[0]), str(row[1])
 
     def mark_error(self, run_id: str, error: str) -> None:
         """End a run that raised instead of reaching a defined terminal state.
