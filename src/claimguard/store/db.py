@@ -31,7 +31,8 @@ CREATE TABLE IF NOT EXISTS runs (
     node_path_json TEXT NOT NULL DEFAULT '[]',
     source_run_id TEXT,
     ground_truth TEXT,
-    recommendation TEXT
+    recommendation TEXT,
+    error TEXT
 );
 
 CREATE TABLE IF NOT EXISTS steps (
@@ -80,5 +81,13 @@ def connect(db_path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path, check_same_thread=False)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
+    _migrate(conn)
     conn.commit()
     return conn
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Columns added after a table first shipped; CREATE IF NOT EXISTS won't add them."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
+    if "error" not in columns:
+        conn.execute("ALTER TABLE runs ADD COLUMN error TEXT")

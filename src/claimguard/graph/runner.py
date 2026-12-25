@@ -8,6 +8,8 @@ gate survives a restart and resumes exactly where it stopped.
 
 from __future__ import annotations
 
+import logging
+import sqlite3
 import uuid
 from pathlib import Path
 from types import TracebackType
@@ -35,6 +37,8 @@ from claimguard.store.db import connect
 from claimguard.store.runs import RunRecord, RunStore
 from claimguard.store.steps import LlmCallStore
 from claimguard.tools.claims_system import ClaimsSystemClient
+
+log = logging.getLogger(__name__)
 
 
 def checkpoints_path(settings: Settings) -> Path:
@@ -110,6 +114,11 @@ class ClaimRunner:
         self.graph: ClaimGraph = build_graph(deps, checkpointer)
         return self
 
+    @property
+    def conn(self) -> sqlite3.Connection:
+        """The run database, for read-only reporting."""
+        return self._conn
+
     async def __aexit__(
         self,
         exc_type: type[BaseException] | None,
@@ -158,6 +167,26 @@ class ClaimRunner:
         assert record is not None
         return record
 
+    def create(
+        self,
+        claim: ClaimInput,
+        *,
+        run_id: str | None = None,
+        ground_truth: ClaimOutcome | None = None,
+    ) -> str:
+        """Register a run without starting it, so a caller can hand back its id first."""
+        run_id = run_id or f"run-{uuid.uuid4().hex[:12]}"
+        self.runs.create_run(
+            run_id=run_id,
+            claim_id=claim.claim_id,
+            ground_truth=ground_truth.value if ground_truth else None,
+        )
+        return run_id
+
+    async def execute(self, run_id: str, claim: ClaimInput) -> RunRecord:
+        """Run a created run until it parks at the human gate or ends."""
+        return await self._invoke(run_id, ClaimState(run_id=run_id, input=claim))
+
     async def start(
         self,
         claim: ClaimInput,
@@ -165,17 +194,27 @@ class ClaimRunner:
         run_id: str | None = None,
         ground_truth: ClaimOutcome | None = None,
     ) -> RunRecord:
-        """Run a claim until it parks at the human gate or a guard ends it."""
-        run_id = run_id or f"run-{uuid.uuid4().hex[:12]}"
-        self.runs.create_run(
-            run_id=run_id,
-            claim_id=claim.claim_id,
-            ground_truth=ground_truth.value if ground_truth else None,
-        )
-        await self.graph.ainvoke(
-            ClaimState(run_id=run_id, input=claim),
-            self._config(run_id),
-        )
+        """Create a run and execute it: ``create`` then ``execute``."""
+        run_id = self.create(claim, run_id=run_id, ground_truth=ground_truth)
+        return await self.execute(run_id, claim)
+
+    async def _invoke(self, run_id: str, graph_input: ClaimState | Command[object]) -> RunRecord:
+        """Drive the graph, and give a run that raises a defined ending.
+
+        The graph's own rules end every run it controls. What it can't control
+        (the claims system unreachable, or refusing a write for a reason other
+        than the token) used to escape as an exception and leave the run
+        ``running`` forever. It now ends in manual review with reason
+        ``error`` and the message kept on the row.
+        """
+        try:
+            await self.graph.ainvoke(graph_input, self._config(run_id))
+        except Exception as exc:
+            log.exception("run %s raised; ending it in manual review", run_id)
+            self.runs.mark_error(run_id, f"{type(exc).__name__}: {exc}")
+            record = self.runs.get_run(run_id)
+            assert record is not None
+            return record
         return await self._sync_run_row(run_id)
 
     def _require_parked(self, run_id: str) -> RunRecord:
@@ -225,8 +264,4 @@ class ClaimRunner:
         not the orchestrator, is what enforces the gate.
         """
         self._require_parked(run_id)
-        await self.graph.ainvoke(
-            Command(resume=gate.model_dump(mode="json")),
-            self._config(run_id),
-        )
-        return await self._sync_run_row(run_id)
+        return await self._invoke(run_id, Command(resume=gate.model_dump(mode="json")))
