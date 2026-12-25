@@ -60,6 +60,18 @@ All notable changes to this project are documented here, following [Keep a Chang
 - First live run (Groq `openai/gpt-oss-120b`, Gemini fallback): all 10 runs ended in a defined state, 8/10 matched ground truth, $0.021 total. Both misses were an over-cautious `needs_info` that stayed parked for a human.
 - Docs (local): ADR-0004, ADR-0005, ADR-0012, ADR-0013, `guarantees.md`; architecture, data model and testing docs updated.
 
+**Phase 5 — orchestrator API and CLI:**
+- REST endpoints (`api/routes/`): `POST /claims` (a fixture by id or an inline claim; `202` and runs in the background, or `?wait=true`), `POST /claims/batch` (by category, by ids, or all), `GET /claims/{id}` (latest run and the decision of record), `POST /claims/{id}/approve` and `/reject` (the human gate: mints the token and resumes the run), `GET /runs`, `GET /runs/{id}` (with the audit-log steps), `GET /reports/cost`, `GET /reports/accuracy`.
+- `api/service.py` — `Orchestrator`: background runs as asyncio tasks capped by `CLAIMGUARD_MAX_CONCURRENT_RUNS` (default 2), a lock per run, and one decision of record per claim (checked with the claims system before any token is minted; a second decision is `409`).
+- Every run ends in a defined state: an exception from outside the graph (for example the claims system unreachable) now ends the run `needs_manual_review` with the new `TerminalReason.ERROR` and the message in the new `runs.error` column, instead of leaving it `running`. Runs a stopped process left executing are ended as interrupted on the next startup. `store.db.connect` migrates existing databases.
+- `ClaimRunner.create` / `execute` (so the API can return a run id before the run starts); `RunStore.list_runs`, `latest_run`, `mark_error`.
+- `claimguard.reports` — cost (by provider, with unpriced calls counted separately) and accuracy (latest run per fixture claim, confusion matrix, misses).
+- `claimguard` CLI (Typer): `run`, `batch`, `report`, `export-openapi`. Starts the mock claims system in-process unless given `--claims-url`. Replaces `scripts/run_clean_fixtures.py`; `scripts/export_openapi.py` now calls the CLI.
+- 24 new tests (231 passed): the API end to end over HTTP and the CLI, both against the real graph and mock claims system with a scripted LLM. Shared LLM scripts moved to `tests/integration/llm_scripts.py`.
+- Verified live with both services under uvicorn and Groq: submit, park, approve, the decision landing in the claims system, a second approval refused.
+- `env.example`: the `/data` database paths are commented out (Docker Compose sets them; locally they pointed outside the repo), and `CLAIMGUARD_MAX_CONCURRENT_RUNS` added.
+- Docs (local): ADR-0014, `runbook.md`, `api/README.md` for every orchestrator endpoint, regenerated OpenAPI, guarantees 5 and 7, architecture, data model and testing updated.
+
 **Branding:**
 - `assets/logo.png` — the project logo, and displayed at the top of `README.md`.
 

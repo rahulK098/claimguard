@@ -39,3 +39,7 @@ class TerminalReason(StrEnum):
     """An agent's LLM call produced no usable output even after its one
     retry (max_tokens, refusal, schema failure, or every provider down).
     The run goes to NEEDS_MANUAL_REVIEW rather than crashing."""
+    ERROR = "error"
+    """Something outside the graph's own rules failed: the claims system was
+    unreachable, or refused a write for a reason other than the token. The
+    run goes to NEEDS_MANUAL_REVIEW with the error kept on the run row."""

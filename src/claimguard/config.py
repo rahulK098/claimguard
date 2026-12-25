@@ -39,6 +39,14 @@ class Settings(BaseSettings):
         default=25, description="LangGraph backstop only; real guards fire long before this."
     )
 
+    # --- Orchestrator API ------------------------------------------------
+    max_concurrent_runs: int = Field(
+        default=2,
+        ge=1,
+        description="Runs the API executes at once; the rest queue. Keeps a batch inside "
+        "a provider's rate limit.",
+    )
+
     # --- Storage ---------------------------------------------------------
     db_path: Path = Field(default=Path("data/runtime/claimguard.db"))
     fixtures_dir: Path = Field(default=Path("data/claims"))

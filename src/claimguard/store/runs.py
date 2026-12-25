@@ -13,6 +13,7 @@ import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 
 from claimguard.schemas.approval import ApprovalToken
 from claimguard.schemas.state import RunStatus, TerminalReason
@@ -37,6 +38,8 @@ class RunRecord:
     recommendation: str | None
     started_at: str
     ended_at: str | None
+    ground_truth: str | None = None
+    error: str | None = None
 
 
 @dataclass(frozen=True)
@@ -49,6 +52,33 @@ class StepRecord:
     state_before: dict[str, object]
     state_after: dict[str, object]
     decision: dict[str, object] | None
+
+
+_RUN_COLUMNS = (
+    "run_id, claim_id, status, terminal_reason, step_count, llm_calls, cost_usd, "
+    "input_tokens, output_tokens, node_path_json, recommendation, started_at, ended_at, "
+    "ground_truth, error"
+)
+
+
+def _run_record(row: Any) -> RunRecord:  # a sqlite3 row; columns as in _RUN_COLUMNS
+    return RunRecord(
+        run_id=row[0],
+        claim_id=row[1],
+        status=RunStatus(row[2]),
+        terminal_reason=TerminalReason(row[3]) if row[3] else None,
+        step_count=row[4],
+        llm_calls=row[5],
+        cost_usd=row[6],
+        input_tokens=row[7],
+        output_tokens=row[8],
+        node_path=json.loads(row[9]),
+        recommendation=row[10],
+        started_at=row[11],
+        ended_at=row[12],
+        ground_truth=row[13],
+        error=row[14],
+    )
 
 
 class RunStore:
@@ -100,30 +130,56 @@ class RunStore:
         )
         self._conn.commit()
 
+    def mark_error(self, run_id: str, error: str) -> None:
+        """End a run that raised instead of reaching a defined terminal state.
+
+        Every run still ends somewhere a human will look: manual review, with
+        the error kept on the row.
+        """
+        self._conn.execute(
+            "UPDATE runs SET status=?, terminal_reason=?, error=?, ended_at=? WHERE run_id=?",
+            (
+                RunStatus.NEEDS_MANUAL_REVIEW.value,
+                TerminalReason.ERROR.value,
+                error,
+                _now(),
+                run_id,
+            ),
+        )
+        self._conn.commit()
+
     def get_run(self, run_id: str) -> RunRecord | None:
         row = self._conn.execute(
-            "SELECT run_id, claim_id, status, terminal_reason, step_count, llm_calls, cost_usd, "
-            "input_tokens, output_tokens, node_path_json, recommendation, started_at, ended_at "
-            "FROM runs WHERE run_id = ?",
-            (run_id,),
+            f"SELECT {_RUN_COLUMNS} FROM runs WHERE run_id = ?", (run_id,)
         ).fetchone()
-        if row is None:
-            return None
-        return RunRecord(
-            run_id=row[0],
-            claim_id=row[1],
-            status=RunStatus(row[2]),
-            terminal_reason=TerminalReason(row[3]) if row[3] else None,
-            step_count=row[4],
-            llm_calls=row[5],
-            cost_usd=row[6],
-            input_tokens=row[7],
-            output_tokens=row[8],
-            node_path=json.loads(row[9]),
-            recommendation=row[10],
-            started_at=row[11],
-            ended_at=row[12],
-        )
+        return _run_record(row) if row is not None else None
+
+    def list_runs(
+        self,
+        *,
+        claim_id: str | None = None,
+        status: RunStatus | None = None,
+        limit: int = 100,
+    ) -> list[RunRecord]:
+        """Newest first."""
+        where: list[str] = []
+        params: list[object] = []
+        if claim_id is not None:
+            where.append("claim_id = ?")
+            params.append(claim_id)
+        if status is not None:
+            where.append("status = ?")
+            params.append(status.value)
+        clause = f"WHERE {' AND '.join(where)} " if where else ""
+        rows = self._conn.execute(
+            f"SELECT {_RUN_COLUMNS} FROM runs {clause}ORDER BY started_at DESC, rowid DESC LIMIT ?",
+            (*params, limit),
+        ).fetchall()
+        return [_run_record(r) for r in rows]
+
+    def latest_run(self, claim_id: str, *, status: RunStatus | None = None) -> RunRecord | None:
+        runs = self.list_runs(claim_id=claim_id, status=status, limit=1)
+        return runs[0] if runs else None
 
     # --- steps -----------------------------------------------------------
 
