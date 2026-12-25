@@ -8,7 +8,7 @@
 
 > A bounded, observable, replayable multi-agent claims triage system — that never pays out without a human.
 
-**Status:** in progress. The foundations are built; the agent graph is next. See [Build status](#build-status).
+**Status:** in progress. The foundations and the agent graph are built; the orchestrator API is next. See [Build status](#build-status).
 
 ClaimGuard is a supervised multi-agent graph that triages synthetic auto-insurance claims. The interesting part is not the agents; it is the control plane around them. It is designed to be:
 
@@ -37,7 +37,7 @@ ClaimGuard talks to whichever LLM provider is configured — Azure OpenAI, Anthr
 | 1 — Typed schemas, 30 synthetic claims, pricing table | done |
 | 2 — Mock claims system with HMAC-gated decisions | done |
 | 3 — Multi-provider LLM client with recording, replay and fake clients | done |
-| 4 — LangGraph supervisor, ceilings in code, human approval gate | next |
+| 4 — LangGraph supervisor, ceilings in code, human approval gate | done |
 | 5 — Orchestrator API and batch runner | planned |
 | 6 — OpenTelemetry spans for every node, LLM call and tool call | planned |
 | 7 — Deterministic replay and adversarial scenario suite | planned |

@@ -139,3 +139,19 @@ def test_reject_decision_carries_no_payout(claims_system_settings: ClaimsSystemS
         assert resp.status_code == 201
         assert resp.json()["decision"] == "reject"
         assert resp.json()["payout_usd"] is None
+
+
+def test_an_approval_without_a_payout_is_refused(
+    claims_system_settings: ClaimsSystemSettings,
+) -> None:
+    approval_id = mint_approval_id(
+        claims_system_settings.approval_secret, RUN_ID, CLAIM_ID, ApprovalDecision.APPROVE
+    )
+    with TestClient(create_app(claims_system_settings)) as client:
+        resp = client.post(
+            f"/claims/{CLAIM_ID}/decision",
+            json=_decision_body(payout=None),
+            headers={"X-Approval-Id": approval_id},
+        )
+        assert resp.status_code == 422
+        assert client.get(f"/claims/{CLAIM_ID}").json()["decision"] is None

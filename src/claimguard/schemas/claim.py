@@ -122,3 +122,32 @@ class ClaimFixture(BaseModel):
     documents: list[ClaimDocument] = Field(min_length=1, max_length=3)
     reported_damage_usd: float = Field(ge=0)
     ground_truth: GroundTruth
+
+
+class ClaimInput(BaseModel):
+    """What a claim submission actually carries: the claim form's header
+    fields plus the attached documents.
+
+    Deliberately *not* the whole fixture. The policy record and prior-claim
+    history live in the claims system and reach the graph only through the
+    Investigator's tool calls; the ground truth never reaches the graph at
+    all, so no prompt can leak the answer it is graded against.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    claim_id: str
+    policy_number: str
+    claimant_id: str
+    reported_damage_usd: float = Field(ge=0)
+    documents: list[ClaimDocument] = Field(min_length=1, max_length=3)
+
+    @classmethod
+    def from_fixture(cls, fixture: ClaimFixture) -> ClaimInput:
+        return cls(
+            claim_id=fixture.claim_id,
+            policy_number=fixture.policy.policy_number,
+            claimant_id=fixture.claimant.claimant_id,
+            reported_damage_usd=fixture.reported_damage_usd,
+            documents=fixture.documents,
+        )

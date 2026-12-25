@@ -96,6 +96,32 @@ class InvestigatorOutput(BaseModel):
     summary: str = Field(min_length=1)
 
 
+class InvestigatorJudgment(BaseModel):
+    """The part of an investigation the *model* decides.
+
+    Everything checkable against the system of record (policy active, coverage
+    limit, prior-claim count, benchmark range, within tolerance) is computed in
+    code from the claims system's own data -- see ADR-0012. The model is only
+    asked for what genuinely needs judgment: whether the claimant's history is
+    a red flag, and a summary the Reviewer can read. The node then assembles
+    the full ``InvestigatorOutput`` hand-off from both.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    prior_claims_flagged: bool
+    prior_claims_flag_reason: str | None = None
+    summary: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _flag_reason_matches_flag(self) -> InvestigatorJudgment:
+        if self.prior_claims_flagged and not self.prior_claims_flag_reason:
+            raise ValueError("prior_claims_flag_reason is required when prior_claims_flagged")
+        if not self.prior_claims_flagged and self.prior_claims_flag_reason:
+            raise ValueError("prior_claims_flag_reason must be empty unless prior_claims_flagged")
+        return self
+
+
 class ReviewDecision(StrEnum):
     APPROVE = "approve"
     DENY = "deny"

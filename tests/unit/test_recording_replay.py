@@ -9,6 +9,7 @@ import pytest
 
 from claimguard.llm.client import ProviderCallError
 from claimguard.llm.fake import FakeClient
+from claimguard.llm.fallback import AllProvidersExhaustedError, ProviderAttempt
 from claimguard.llm.recording import RecordingClient, ReplayClient, ReplayExhaustedError
 from claimguard.schemas.handoffs import DamageCategory, ExtractionConfidence, ExtractorOutput
 from claimguard.store.db import connect
@@ -60,6 +61,22 @@ async def test_recording_client_persists_a_failed_call(store: LlmCallStore) -> N
     assert len(records) == 1
     assert records[0].error == "boom"  # exc.detail, not str(exc) -- provider is its own column
     assert records[0].response is None
+
+
+async def test_recording_client_persists_a_whole_fallback_chain_failing(
+    store: LlmCallStore,
+) -> None:
+    exhausted = AllProvidersExhaustedError(
+        [ProviderAttempt("azure", "timeout"), ProviderAttempt("ollama", "connection refused")]
+    )
+    recorder = RecordingClient(FakeClient({"extractor": exhausted}), store, run_id="run-1")
+
+    with pytest.raises(AllProvidersExhaustedError):
+        await recorder.parse(node="extractor", system="s", user="u", output_model=ExtractorOutput)
+
+    [record] = store.get_llm_calls("run-1")
+    assert record.provider == "fallback"
+    assert record.error is not None and "every configured provider failed" in record.error
 
 
 async def test_recording_client_call_indices_increment(store: LlmCallStore) -> None:

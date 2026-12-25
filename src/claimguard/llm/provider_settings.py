@@ -26,6 +26,9 @@ class ProviderSettings(BaseSettings):
         extra="ignore",
         case_sensitive=False,
         populate_by_name=True,
+        # env.example ships optional settings as blank lines (`X=`); a blank
+        # value means "unset", not an empty string that fails float parsing.
+        env_ignore_empty=True,
     )
 
     provider: str = Field(default="azure", validation_alias="LLM_PROVIDER")
@@ -65,7 +68,7 @@ class ProviderSettings(BaseSettings):
 
     # --- Groq --------------------------------------------------------------
     groq_api_key: str = Field(default="", validation_alias="GROQ_API_KEY")
-    groq_model: str = Field(default="llama-3.3-70b-versatile", validation_alias="GROQ_MODEL")
+    groq_model: str = Field(default="openai/gpt-oss-120b", validation_alias="GROQ_MODEL")
     groq_input_usd_per_mtok: float | None = Field(
         default=None, validation_alias="CLAIMGUARD_GROQ_INPUT_USD_PER_MTOK"
     )
@@ -75,7 +78,7 @@ class ProviderSettings(BaseSettings):
 
     # --- Gemini --------------------------------------------------------------
     gemini_api_key: str = Field(default="", validation_alias="GEMINI_API_KEY")
-    gemini_model: str = Field(default="gemini-2.5-flash", validation_alias="GEMINI_MODEL")
+    gemini_model: str = Field(default="gemini-3.5-flash-lite", validation_alias="GEMINI_MODEL")
 
     # --- DeepSeek ------------------------------------------------------------
     deepseek_api_key: str = Field(default="", validation_alias="DEEPSEEK_API_KEY")

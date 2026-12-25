@@ -23,6 +23,9 @@ class Settings(BaseSettings):
         default=4096,
         description="Hard output cap per LLM call. Bounds budget overshoot to one call's worth.",
     )
+    extractor_effort: str = Field(default="low", description="Effort hint for the Extractor.")
+    investigator_effort: str = Field(default="medium", description="Effort hint, Investigator.")
+    reviewer_effort: str = Field(default="medium", description="Effort hint for the Reviewer.")
 
     # --- Ceilings (enforced by code in the supervisor) --------------------
     budget_usd: float = Field(default=0.50, description="Per-claim dollar ceiling.")

@@ -47,12 +47,30 @@ All notable changes to this project are documented here, following [Keep a Chang
 - 73 new tests (157 total, 1 skipped without live credentials): JSON extraction, provider settings, the fake client, the SQLite call store, recording/replay, the fallback chain's wiring logic (`build_default_chain` against many credential combinations), and every provider adapter against `httpx.MockTransport` (native-structured-output success, degrade-on-error fallback, unreachable-provider and malformed-response failure paths, Azure's key rotation). Plus one `@pytest.mark.live` smoke test against whatever provider is actually configured, skipped cleanly otherwise.
 - `docs/adr/0006-record-replay-llm-io.md`, `docs/adr/0011-multi-provider-llm.md`, `docs/testing.md` (first full draft).
 
+**Phase 4 — graph, supervisor, guards, human gate:**
+- `graph/` — the LangGraph pipeline: `state.py` (`ClaimState`, `GateDecision`, the checkpoint type allowlist), `supervisor.py` (pure routing functions; the LLM never chooses the next node), `guards.py` (step, LLM-call and budget ceilings plus the loop guard, checked in code before each hop), `nodes.py` (extractor, investigator, reviewer, human gate, writeback, terminate; one counted and charged retry per call, then a typed `LLMFailure`), `prompts.py`, `builder.py`, and `runner.py` (`ClaimRunner`: start a run, park at the gate, decide with a minted approval token, resume, survive a restart via an `AsyncSqliteSaver` checkpoint file).
+- The human gate uses LangGraph `interrupt()`. The human's approve/reject is the decision that gets written: approve writes the payout, reject writes a denial, and a 403 from the claims system ends the run `gate_violation`.
+- The Investigator computes policy status, prior claims and the repair benchmark in code from the claims system; the model only returns an `InvestigatorJudgment`. Claim identifiers are pinned from the claim form, not from model output.
+- `store/runs.py` — `RunStore`, the `runs`/`steps`/`approvals` repository; every node writes a step row.
+- `schemas/`: `ClaimInput` (what a submission carries, with no ground truth), `InvestigatorJudgment`, `TerminalReason.LLM_FAILURE`. `config.py`: per-node effort settings.
+- `FakeClient` accepts a list of outcomes per node, consumed in order, and a per-call cost. `RecordingClient` now records a whole fallback chain failing.
+- An approval must name an amount. `ClaimRunner.decide` refuses an approval when the Reviewer recommended no payout and the human gave none (`PayoutRequiredError`, raised before any token is minted), and the claims system returns 422 for an approval without `payout_usd`.
+- 51 new tests (207 passed; the live provider smoke test now runs instead of skipping): guard boundaries and routing as unit tests, and 21 end-to-end graph tests against the real mock claims system covering the gate, forged and mismatched tokens, restart while parked, send-back and the loop guard, every ceiling, retries and LLM failures, facts in code, and the audit log.
+- `scripts/run_clean_fixtures.py` — runs the 10 clean fixtures through the configured provider chain. With `--decide` it plays a human who follows the Reviewer and leaves `needs_info` runs parked.
+- First live run (Groq `openai/gpt-oss-120b`, Gemini fallback): all 10 runs ended in a defined state, 8/10 matched ground truth, $0.021 total. Both misses were an over-cautious `needs_info` that stayed parked for a human.
+- Docs (local): ADR-0004, ADR-0005, ADR-0012, ADR-0013, `guarantees.md`; architecture, data model and testing docs updated.
+
 **Branding:**
 - `assets/logo.png` — the project logo, and displayed at the top of `README.md`.
 
 ### Changed
+- Default models updated, because the old ones are gone: Groq `llama-3.3-70b-versatile` → `openai/gpt-oss-120b`, and Gemini `gemini-2.5-flash` → `gemini-3.5-flash-lite` (Google has closed 2.5 to new users; the built-in $0.30/$2.50 per MTok rate is re-verified for 3.5 Flash-Lite).
 - Project renamed **Casefile → ClaimGuard** across the codebase: the `casefile` package is now `claimguard` (`src/claimguard`), the `CASEFILE_*` env var prefix is now `CLAIMGUARD_*`, and every doc, Docker asset, and test reference was updated to match. The mock claims-system service (`claims-system` / `claims_system`) is unaffected — that name describes the insurer's system of record, not the project.
 - LLM calls moved from Anthropic-only (originally planned) to multi-provider with automatic fallback, per operator preference — see ADR-0011. `docs/adr/0003-typed-handoffs.md` and `docs/implementation-plan.md` both carry forward-pointers to ADR-0011 rather than being rewritten, since the domain-layer decision in ADR-0003 didn't change, only the wire layer.
+
+### Fixed
+- `cp env.example .env` crashed settings loading: the blank optional cost-override lines failed float parsing. `ProviderSettings` now treats a blank value as unset.
+- The extractor prompt didn't include the claim-form policy number and claimant ID, so live models returned `null` for them and failed validation on claims whose documents don't repeat them.
 
 ### Removed
 - `respx` (dev dependency) — never actually used; every HTTP-calling client in this project accepts an injectable `transport`, so tests use `httpx.MockTransport`/`httpx.ASGITransport` directly instead.
