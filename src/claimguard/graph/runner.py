@@ -29,11 +29,18 @@ from opentelemetry.trace import Link, NonRecordingSpan, Span, SpanContext, Trace
 from claimguard.config import Settings
 from claimguard.graph.builder import ClaimGraph, build_graph
 from claimguard.graph.guards import Limits
-from claimguard.graph.nodes import Efforts, NodeDeps
+from claimguard.graph.nodes import Efforts, NodeDeps, payout_cap_usd
+from claimguard.graph.replay import (
+    ReplayError,
+    ReplayResult,
+    as_reached,
+    compare,
+    expectation_of,
+)
 from claimguard.graph.state import CHECKPOINT_TYPES, ClaimState, GateDecision
 from claimguard.graph.supervisor import Node
 from claimguard.llm.client import LLMClient
-from claimguard.llm.recording import RecordingClient
+from claimguard.llm.recording import RecordingClient, ReplayClient
 from claimguard.schemas.approval import ApprovalDecision, ApprovalRequest, ApprovalToken
 from claimguard.schemas.claim import ClaimInput, ClaimOutcome
 from claimguard.schemas.handoffs import ReviewDecision
@@ -59,6 +66,10 @@ class RunNotFoundError(LookupError):
 
 class RunNotAwaitingApprovalError(RuntimeError):
     """Only a run parked at the human gate can be decided."""
+
+
+class PayoutExceedsCapError(ValueError):
+    """A human approval above what the policy can pay (``nodes.payout_cap_usd``)."""
 
 
 class PayoutRequiredError(ValueError):
@@ -204,7 +215,9 @@ class ClaimRunner:
         run_id = self.create(claim, run_id=run_id, ground_truth=ground_truth)
         return await self.execute(run_id, claim)
 
-    async def _invoke(self, run_id: str, graph_input: ClaimState | Command[object]) -> RunRecord:
+    async def _invoke(
+        self, run_id: str, graph_input: ClaimState | Command[object] | None
+    ) -> RunRecord:
         """Drive the graph, and give a run that raises a defined ending.
 
         The graph's own rules end every run it controls. What it can't control
@@ -214,6 +227,7 @@ class ClaimRunner:
         ``error`` and the message kept on the row.
         """
         resuming = isinstance(graph_input, Command)
+        # A forked replay is invoked with None (its state was seeded) and is a new run.
         with self._run_span(run_id, resuming=resuming) as span:
             try:
                 await self.graph.ainvoke(graph_input, self._config(run_id))
@@ -281,11 +295,89 @@ class ClaimRunner:
         record = self.runs.get_run(run_id)
         if record is None:
             raise RunNotFoundError(run_id)
+        if record.source_run_id is not None:
+            # A replay that reaches the gate parks like any run, but approving
+            # it would write a second decision for the claim. Decide the original.
+            raise RunNotAwaitingApprovalError(
+                f"run {run_id} is a replay of {record.source_run_id}; replays are never decided"
+            )
         if record.status != RunStatus.AWAITING_APPROVAL:
             raise RunNotAwaitingApprovalError(
                 f"run {run_id} is {record.status.value}, not awaiting approval"
             )
         return record
+
+    async def replay(self, source_run_id: str, *, from_step: int = 0) -> ReplayResult:
+        """Re-run a recorded run from its recorded LLM responses, and compare.
+
+        ``from_step=0`` starts over from the claim; ``from_step=N`` forks the
+        source's checkpoint taken after its first N steps, so the replay runs
+        only what came after. Either way the replay is a new run, linked to
+        its source, served the source's recorded calls in order, and stopped
+        at the human gate (see ``graph.replay``). A replayed path that asks
+        for a call the source never made, or gets a response that no longer
+        validates, ends the replay with an error, which shows as a difference.
+        """
+        source = self.runs.get_run(source_run_id)
+        if source is None:
+            raise RunNotFoundError(source_run_id)
+        if source.status == RunStatus.RUNNING:
+            raise ReplayError(f"run {source_run_id} is still running")
+        seed, as_node, consumed_calls = await self._replay_seed(source, from_step)
+
+        replay_id = f"replay-{uuid.uuid4().hex[:12]}"
+        self.runs.create_run(
+            run_id=replay_id,
+            claim_id=source.claim_id,
+            ground_truth=source.ground_truth,
+            source_run_id=source_run_id,
+        )
+        served = ReplayClient(self.llm_calls, source_run_id, start_index=consumed_calls)
+        self._per_run_llm[replay_id] = (
+            RecordingClient(served, self.llm_calls, replay_id) if self._record else served
+        )
+        seeded = seed.model_copy(update={"run_id": replay_id})
+        if as_node is None:
+            reached = await self._invoke(replay_id, seeded)
+        else:
+            await self.graph.aupdate_state(self._config(replay_id), seeded, as_node=as_node)
+            reached = await self._invoke(replay_id, None)
+        expected = expectation_of(source)
+        got = as_reached(reached)
+        differences = compare(expected, got)
+        if reached.error:
+            differences.append(f"error: {reached.error}")
+        return ReplayResult(
+            source_run_id=source_run_id,
+            replay_run_id=replay_id,
+            from_step=from_step,
+            identical=not differences,
+            differences=differences,
+            expected=expected,
+            replay=got,
+        )
+
+    async def _replay_seed(
+        self, source: RunRecord, from_step: int
+    ) -> tuple[ClaimState, str | None, int]:
+        """The state a replay starts from, the node it continues after, and how
+        many of the source's recorded calls that state had already used."""
+        history = [h async for h in self.graph.aget_state_history(self._config(source.run_id))]
+        checkpoints = [ClaimState.model_validate(h.values) for h in reversed(history) if h.values]
+        if not checkpoints:
+            raise ReplayError(f"run {source.run_id} has no checkpoints to replay")
+        if from_step == 0:
+            return ClaimState(run_id=source.run_id, input=checkpoints[0].input), None, 0
+        last_replayable = expectation_of(source).step_count
+        if not 0 < from_step <= last_replayable:
+            raise ReplayError(
+                f"from_step must be between 0 and {last_replayable} for run {source.run_id} "
+                "(a replay can't start past the human gate)"
+            )
+        # The first checkpoint with N steps done is the one taken right after
+        # step N, before anything else ran.
+        state = next(c for c in checkpoints if c.step_count == from_step)
+        return state, state.node_path[-1], state.llm_calls
 
     async def decide(
         self, run_id: str, request: ApprovalRequest, *, payout_usd: float | None = None
@@ -297,6 +389,14 @@ class ClaimRunner:
         token is minted.
         """
         record = self._require_parked(run_id)
+        if request.decision == ApprovalDecision.APPROVE and payout_usd is not None:
+            cap = payout_cap_usd(await self.state(run_id))
+            if payout_usd > cap:
+                raise PayoutExceedsCapError(
+                    f"run {run_id}: ${payout_usd:,.2f} is more than this claim can pay "
+                    f"(${cap:,.2f}: the claim amount within the policy's limit, less the "
+                    "deductible, and only if the policy was in force)"
+                )
         if request.decision == ApprovalDecision.APPROVE and payout_usd is None:
             reviewer = (await self.state(run_id)).reviewer
             if reviewer is None or reviewer.recommended_payout_usd is None:

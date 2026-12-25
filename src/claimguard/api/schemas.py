@@ -27,7 +27,8 @@ class SubmitClaimRequest(BaseModel):
 
 
 class BatchRequest(BaseModel):
-    """Several fixtures: by category, by id, or (neither given) all of them."""
+    """Several fixtures: by category (``adversarial`` for the attack set), by id, or
+    (neither given) the 30-claim eval set."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -82,6 +83,9 @@ class RunView(BaseModel):
     ended_at: str | None
     error: str | None
     trace_id: str | None = Field(description="The run's OpenTelemetry trace id (Jaeger).")
+    source_run_id: str | None = Field(
+        default=None, description="Set on a replay: the run whose recorded LLM calls it replayed."
+    )
 
     @classmethod
     def of(cls, record: RunRecord) -> RunView:
@@ -102,6 +106,7 @@ class RunView(BaseModel):
             ended_at=record.ended_at,
             error=record.error,
             trace_id=record.trace_id,
+            source_run_id=record.source_run_id,
         )
 
 

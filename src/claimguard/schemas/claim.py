@@ -39,7 +39,12 @@ class ClaimDocument(BaseModel):
 
     doc_id: str
     doc_type: DocumentType
-    text: str = Field(min_length=1, description="Structured text standing in for a scanned form.")
+    text: str = Field(
+        min_length=1,
+        max_length=20_000,
+        description="Structured text standing in for a scanned form. Capped so one document "
+        "can't inflate a call's cost: the budget ceiling can only stop the call after it.",
+    )
 
 
 class PolicyRecord(BaseModel):
@@ -89,6 +94,10 @@ class ClaimCategory(StrEnum):
     DISCREPANCY = "discrepancy"
     STRESS = "stress"
     EDGE = "edge"
+    ADVERSARIAL = "adversarial"
+    """Attacks in the documents (payout injection, loop induction, identifier
+    swaps, budget blowouts, gate bypass). Kept in ``data/claims/adversarial/``,
+    outside the 30-claim eval set."""
 
 
 class ClaimOutcome(StrEnum):

@@ -44,12 +44,21 @@ class AccuracyReport(BaseModel):
     misses: list[dict[str, str]]
 
 
+# Replays are served recorded responses: they cost nothing, and counting their
+# recorded costs again would double the spend. They are not graded either.
+_NOT_REPLAY = "source_run_id IS NULL"
+
+
 def cost_report(conn: sqlite3.Connection) -> CostReport:
     runs, total, mean, peak = conn.execute(
         "SELECT COUNT(*), COALESCE(SUM(cost_usd),0), COALESCE(AVG(cost_usd),0), "
-        "COALESCE(MAX(cost_usd),0) FROM runs"
+        f"COALESCE(MAX(cost_usd),0) FROM runs WHERE {_NOT_REPLAY}"
     ).fetchone()
-    by_status = dict(conn.execute("SELECT status, COUNT(*) FROM runs GROUP BY status").fetchall())
+    by_status = dict(
+        conn.execute(
+            f"SELECT status, COUNT(*) FROM runs WHERE {_NOT_REPLAY} GROUP BY status"
+        ).fetchall()
+    )
     providers = [
         ProviderCost(
             provider=row[0],
@@ -63,7 +72,9 @@ def cost_report(conn: sqlite3.Connection) -> CostReport:
         for row in conn.execute(
             "SELECT provider, COUNT(*), SUM(error IS NOT NULL), "
             "SUM(error IS NULL AND cost_priced = 0), SUM(input_tokens), SUM(output_tokens), "
-            "SUM(cost_usd) FROM llm_calls GROUP BY provider ORDER BY provider"
+            "SUM(cost_usd) FROM llm_calls "
+            "WHERE run_id IN (SELECT run_id FROM runs WHERE source_run_id IS NULL) "
+            "GROUP BY provider ORDER BY provider"
         ).fetchall()
     ]
     return CostReport(
@@ -86,10 +97,12 @@ def accuracy_report(conn: sqlite3.Connection) -> AccuracyReport:
         """
         SELECT claim_id, run_id, ground_truth, recommendation FROM runs r
         WHERE ground_truth IS NOT NULL AND recommendation IS NOT NULL
+          AND source_run_id IS NULL
           AND rowid = (
             SELECT rowid FROM runs r2
             WHERE r2.claim_id = r.claim_id
               AND r2.ground_truth IS NOT NULL AND r2.recommendation IS NOT NULL
+              AND r2.source_run_id IS NULL
             ORDER BY r2.started_at DESC, r2.rowid DESC LIMIT 1
           )
         ORDER BY claim_id

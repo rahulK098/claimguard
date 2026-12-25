@@ -92,6 +92,11 @@ class TestClaimFixtureRoundTrip:
                 ground_truth=GroundTruth(expected_outcome=ClaimOutcome.DENY),
             )
 
+    def test_a_document_is_capped_at_twenty_thousand_characters(self) -> None:
+        ClaimDocument(doc_id="D1", doc_type=DocumentType.ADJUSTER_NOTES, text="x" * 20_000)
+        with pytest.raises(ValidationError):
+            ClaimDocument(doc_id="D1", doc_type=DocumentType.ADJUSTER_NOTES, text="x" * 20_001)
+
     def test_documents_capped_at_three(self) -> None:
         docs = [
             ClaimDocument(doc_id=f"D{i}", doc_type=DocumentType.ADJUSTER_NOTES, text="x")
@@ -126,8 +131,10 @@ class TestExtractorOutput:
 class TestInvestigatorOutput:
     def _assessment(self, **overrides: object) -> RepairCostAssessment:
         defaults: dict[str, object] = dict(
-            benchmark_low_usd=500, benchmark_high_usd=3000,
-            reported_damage_usd=2000, within_tolerance=True,
+            benchmark_low_usd=500,
+            benchmark_high_usd=3000,
+            reported_damage_usd=2000,
+            within_tolerance=True,
         )
         defaults.update(overrides)
         return RepairCostAssessment.model_validate(defaults)

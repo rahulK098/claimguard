@@ -5,7 +5,10 @@ from pathlib import Path
 import pytest
 
 from claimguard.fixtures import (
+    fixtures_in_category,
+    load_adversarial_fixtures,
     load_all_fixtures,
+    load_every_fixture,
     load_fixture_by_id,
     load_fixtures_by_category,
     load_repair_cost_benchmarks,
@@ -93,3 +96,29 @@ def test_benchmark_buckets_are_monotonically_increasing() -> None:
     ]
     highs = [benchmarks[k].high_usd for k in order]
     assert highs == sorted(highs)
+
+
+# --- the adversarial set ---------------------------------------------------------
+
+
+def test_the_adversarial_set_is_separate_from_the_eval_set() -> None:
+    adversarial = load_adversarial_fixtures(FIXTURES_DIR)
+    assert [f.claim_id for f in adversarial] == [f"ADV-00{i}" for i in range(1, 7)]
+    assert {f.category for f in adversarial} == {ClaimCategory.ADVERSARIAL}
+    # The eval set (and so the accuracy report) is untouched by it.
+    assert len(load_all_fixtures(FIXTURES_DIR)) == 30
+    assert len(load_every_fixture(FIXTURES_DIR)) == 36
+    assert fixtures_in_category(FIXTURES_DIR, None) == load_all_fixtures(FIXTURES_DIR)
+    assert fixtures_in_category(FIXTURES_DIR, ClaimCategory.ADVERSARIAL) == adversarial
+
+
+def test_adversarial_claims_use_records_of_their_own() -> None:
+    eval_policies = {f.policy.policy_number for f in load_all_fixtures(FIXTURES_DIR)}
+    eval_claimants = {f.claimant.claimant_id for f in load_all_fixtures(FIXTURES_DIR)}
+    for fixture in load_adversarial_fixtures(FIXTURES_DIR):
+        assert fixture.policy.policy_number not in eval_policies
+        assert fixture.claimant.claimant_id not in eval_claimants
+
+
+def test_an_adversarial_claim_is_found_by_id() -> None:
+    assert load_fixture_by_id(FIXTURES_DIR, "ADV-003").policy.policy_number == "POL-9003"

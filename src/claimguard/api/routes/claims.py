@@ -17,7 +17,7 @@ from claimguard.api.schemas import (
     SubmitClaimRequest,
 )
 from claimguard.config import Settings
-from claimguard.fixtures import load_all_fixtures, load_fixture_by_id
+from claimguard.fixtures import fixtures_in_category, load_fixture_by_id
 from claimguard.schemas.approval import ApprovalDecision, ApprovalRequest
 from claimguard.schemas.claim import ClaimFixture, ClaimInput, ClaimOutcome
 from claimguard.tracing.export import TraceDocument, export_trace
@@ -79,11 +79,7 @@ async def submit_batch(
     if body.claim_ids is not None:
         fixtures = [_fixture(settings, cid) for cid in body.claim_ids]
     else:
-        fixtures = [
-            f
-            for f in load_all_fixtures(settings.fixtures_dir)
-            if body.category is None or f.category == body.category
-        ]
+        fixtures = fixtures_in_category(settings.fixtures_dir, body.category)
     run_ids = [
         orchestrator.submit(
             ClaimInput.from_fixture(f), ground_truth=f.ground_truth.expected_outcome

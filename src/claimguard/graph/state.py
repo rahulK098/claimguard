@@ -65,6 +65,9 @@ class ClaimState(BaseModel):
     investigator: InvestigatorOutput | None = None
     reviewer: ReviewerOutput | None = None
     llm_failure: LLMFailure | None = None
+    payout_capped_from_usd: float | None = None
+    """Set when the Reviewer recommended more than the policy can pay: what it
+    asked for before the node clamped it to the cap."""
 
     # Facts the Investigator fetched from the claims system, kept for audit
     # and for the Reviewer's payout arithmetic.
