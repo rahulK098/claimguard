@@ -64,7 +64,8 @@ def compute_cost_usd(model: str, input_tokens: int, output_tokens: int) -> float
 # `None` means "genuinely not a fixed fact -- the operator must configure a
 # rate via ProviderSettings, or this provider's calls are tracked as unpriced."
 PROVIDER_DEFAULT_RATES: dict[str, ModelRate | None] = {
-    # ai.google.dev/gemini-api/docs/pricing, gemini-2.5-flash, verified 2026-09-12.
+    # ai.google.dev/gemini-api/docs/pricing, gemini-3.5-flash-lite (standard tier),
+    # verified 2026-12-25. Same rate gemini-2.5-flash had, which Google has closed to new users.
     "gemini": ModelRate(input_usd_per_mtok=0.30, output_usd_per_mtok=2.50),
     # Local inference -- genuinely $0 in this project's API-cost ledger. This
     # does not capture real compute/electricity cost; it states plainly that

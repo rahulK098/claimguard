@@ -5,6 +5,8 @@ process environment explicitly via monkeypatch, so these are deterministic
 regardless of what's actually in this machine's shell or repo `.env`.
 """
 
+from pathlib import Path
+
 import pytest
 
 from claimguard.llm.provider_settings import ProviderSettings
@@ -41,8 +43,8 @@ def test_defaults_with_no_env_at_all() -> None:
     assert settings.azure_openai_deployment == "chat"
     assert settings.azure_openai_api_version == "2024-10-21"
     assert settings.openrouter_model == "meta-llama/llama-3.3-70b-instruct:free"
-    assert settings.groq_model == "llama-3.3-70b-versatile"
-    assert settings.gemini_model == "gemini-2.5-flash"
+    assert settings.groq_model == "openai/gpt-oss-120b"
+    assert settings.gemini_model == "gemini-3.5-flash-lite"
     assert settings.deepseek_model == "deepseek-chat"
     assert settings.ollama_base_url == "http://localhost:11434"
     assert settings.ollama_model == "qwen2.5:3b"
@@ -92,3 +94,13 @@ def test_cost_override_fields_default_to_none() -> None:
     assert settings.groq_input_usd_per_mtok is None
     assert settings.deepseek_input_usd_per_mtok is None
     assert settings.openrouter_input_usd_per_mtok is None
+
+
+def test_env_example_loads_as_shipped() -> None:
+    """`cp env.example .env` must work: its optional cost overrides are blank
+    lines (`X=`), which have to read as unset rather than fail float parsing."""
+    env_example = Path(__file__).resolve().parents[2] / "env.example"
+    settings = ProviderSettings(_env_file=env_example)
+    assert settings.azure_input_usd_per_mtok is None
+    assert settings.groq_output_usd_per_mtok is None
+    assert settings.deepseek_input_usd_per_mtok is None

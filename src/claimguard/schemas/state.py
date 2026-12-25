@@ -35,3 +35,7 @@ class TerminalReason(StrEnum):
     BUDGET_EXCEEDED = "budget_exceeded"
     LOOP_GUARD = "loop_guard"
     GATE_VIOLATION = "gate_violation"
+    LLM_FAILURE = "llm_failure"
+    """An agent's LLM call produced no usable output even after its one
+    retry (max_tokens, refusal, schema failure, or every provider down).
+    The run goes to NEEDS_MANUAL_REVIEW rather than crashing."""

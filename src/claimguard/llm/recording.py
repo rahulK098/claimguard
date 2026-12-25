@@ -17,6 +17,7 @@ from typing import TypeVar
 from pydantic import BaseModel
 
 from claimguard.llm.client import LLMClient, LLMResult, ProviderCallError
+from claimguard.llm.fallback import AllProvidersExhaustedError
 from claimguard.store.steps import LlmCallStore
 
 T = TypeVar("T", bound=BaseModel)
@@ -50,12 +51,14 @@ class RecordingClient:
             result = await self._inner.parse(
                 node=node, system=system, user=user, output_model=output_model, effort=effort
             )
-        except ProviderCallError as exc:
+        except (ProviderCallError, AllProvidersExhaustedError) as exc:
+            # A whole fallback chain failing is a failed call too: it counts
+            # against the ceiling, so it must be in the audit log.
             self._store.record_llm_call(
                 run_id=self._run_id,
                 call_index=call_index,
                 node=node,
-                provider=exc.provider,
+                provider=exc.provider if isinstance(exc, ProviderCallError) else "fallback",
                 model="",
                 request=request,
                 response=None,
@@ -65,7 +68,7 @@ class RecordingClient:
                 cost_priced=True,
                 stop_reason="error",
                 latency_ms=None,
-                error=exc.detail,
+                error=exc.detail if isinstance(exc, ProviderCallError) else str(exc),
             )
             raise
 

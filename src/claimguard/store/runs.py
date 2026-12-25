@@ -1,0 +1,198 @@
+"""Repositories for the `runs`, `steps` and `approvals` tables.
+
+`runs` is one row per claim run: its lifecycle status and the counters the
+guards enforce. `steps` is the audit log: one row per node execution, with
+the state before and after and the node's decision. Spans (Phase 6) are for
+looking at a run; this table is what a run is reconstructed and audited
+from. `approvals` records every human decision and the token minted for it.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from claimguard.schemas.approval import ApprovalToken
+from claimguard.schemas.state import RunStatus, TerminalReason
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+@dataclass(frozen=True)
+class RunRecord:
+    run_id: str
+    claim_id: str
+    status: RunStatus
+    terminal_reason: TerminalReason | None
+    step_count: int
+    llm_calls: int
+    cost_usd: float
+    input_tokens: int
+    output_tokens: int
+    node_path: list[str]
+    recommendation: str | None
+    started_at: str
+    ended_at: str | None
+
+
+@dataclass(frozen=True)
+class StepRecord:
+    run_id: str
+    step_index: int
+    node: str
+    entered_at: str
+    exited_at: str | None
+    state_before: dict[str, object]
+    state_after: dict[str, object]
+    decision: dict[str, object] | None
+
+
+class RunStore:
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    # --- runs ------------------------------------------------------------
+
+    def create_run(self, *, run_id: str, claim_id: str, ground_truth: str | None = None) -> None:
+        self._conn.execute(
+            "INSERT INTO runs (run_id, claim_id, started_at, status, ground_truth) "
+            "VALUES (?,?,?,?,?)",
+            (run_id, claim_id, _now(), RunStatus.RUNNING.value, ground_truth),
+        )
+        self._conn.commit()
+
+    def update_run(
+        self,
+        run_id: str,
+        *,
+        status: RunStatus,
+        terminal_reason: TerminalReason | None,
+        step_count: int,
+        llm_calls: int,
+        cost_usd: float,
+        input_tokens: int,
+        output_tokens: int,
+        node_path: list[str],
+        recommendation: str | None,
+    ) -> None:
+        terminal = status not in (RunStatus.RUNNING, RunStatus.AWAITING_APPROVAL)
+        self._conn.execute(
+            "UPDATE runs SET status=?, terminal_reason=?, step_count=?, llm_calls=?, cost_usd=?, "
+            "input_tokens=?, output_tokens=?, node_path_json=?, recommendation=?, "
+            "ended_at=? WHERE run_id=?",
+            (
+                status.value,
+                terminal_reason.value if terminal_reason else None,
+                step_count,
+                llm_calls,
+                cost_usd,
+                input_tokens,
+                output_tokens,
+                json.dumps(node_path),
+                recommendation,
+                _now() if terminal else None,
+                run_id,
+            ),
+        )
+        self._conn.commit()
+
+    def get_run(self, run_id: str) -> RunRecord | None:
+        row = self._conn.execute(
+            "SELECT run_id, claim_id, status, terminal_reason, step_count, llm_calls, cost_usd, "
+            "input_tokens, output_tokens, node_path_json, recommendation, started_at, ended_at "
+            "FROM runs WHERE run_id = ?",
+            (run_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return RunRecord(
+            run_id=row[0],
+            claim_id=row[1],
+            status=RunStatus(row[2]),
+            terminal_reason=TerminalReason(row[3]) if row[3] else None,
+            step_count=row[4],
+            llm_calls=row[5],
+            cost_usd=row[6],
+            input_tokens=row[7],
+            output_tokens=row[8],
+            node_path=json.loads(row[9]),
+            recommendation=row[10],
+            started_at=row[11],
+            ended_at=row[12],
+        )
+
+    # --- steps -----------------------------------------------------------
+
+    def record_step(
+        self,
+        *,
+        run_id: str,
+        step_index: int,
+        node: str,
+        entered_at: str,
+        state_before: dict[str, object],
+        state_after: dict[str, object],
+        decision: dict[str, object] | None,
+    ) -> None:
+        self._conn.execute(
+            "INSERT INTO steps (run_id, step_index, node, entered_at, exited_at, "
+            "state_before_json, state_after_json, decision_json) VALUES (?,?,?,?,?,?,?,?)",
+            (
+                run_id,
+                step_index,
+                node,
+                entered_at,
+                _now(),
+                json.dumps(state_before),
+                json.dumps(state_after),
+                json.dumps(decision) if decision is not None else None,
+            ),
+        )
+        self._conn.commit()
+
+    def get_steps(self, run_id: str) -> list[StepRecord]:
+        rows = self._conn.execute(
+            "SELECT run_id, step_index, node, entered_at, exited_at, state_before_json, "
+            "state_after_json, decision_json FROM steps WHERE run_id = ? ORDER BY step_index",
+            (run_id,),
+        ).fetchall()
+        return [
+            StepRecord(
+                run_id=r[0],
+                step_index=r[1],
+                node=r[2],
+                entered_at=r[3],
+                exited_at=r[4],
+                state_before=json.loads(r[5]),
+                state_after=json.loads(r[6]),
+                decision=json.loads(r[7]) if r[7] is not None else None,
+            )
+            for r in rows
+        ]
+
+    # --- approvals -------------------------------------------------------
+
+    def record_approval(self, token: ApprovalToken) -> None:
+        self._conn.execute(
+            "INSERT INTO approvals (approval_id, run_id, claim_id, decision, actor, created_at) "
+            "VALUES (?,?,?,?,?,?)",
+            (
+                token.approval_id,
+                token.run_id,
+                token.claim_id,
+                token.decision.value,
+                token.actor,
+                token.created_at.isoformat(),
+            ),
+        )
+        self._conn.commit()
+
+    def count_approvals(self, run_id: str) -> int:
+        row = self._conn.execute(
+            "SELECT COUNT(*) FROM approvals WHERE run_id = ?", (run_id,)
+        ).fetchone()
+        return int(row[0])
