@@ -25,7 +25,31 @@ def iter_fixtures(fixtures_dir: Path) -> Iterator[ClaimFixture]:
 
 
 def load_all_fixtures(fixtures_dir: Path) -> list[ClaimFixture]:
+    """The eval set: the fixtures directly in ``fixtures_dir``, adversarial ones excluded."""
     return list(iter_fixtures(fixtures_dir))
+
+
+ADVERSARIAL_SUBDIR = "adversarial"
+
+
+def load_adversarial_fixtures(fixtures_dir: Path) -> list[ClaimFixture]:
+    """The adversarial set, kept apart so it never changes the eval set's composition."""
+    adversarial = fixtures_dir / ADVERSARIAL_SUBDIR
+    return list(iter_fixtures(adversarial)) if adversarial.is_dir() else []
+
+
+def load_every_fixture(fixtures_dir: Path) -> list[ClaimFixture]:
+    """The eval set and the adversarial set: everything the mock claims system serves."""
+    return load_all_fixtures(fixtures_dir) + load_adversarial_fixtures(fixtures_dir)
+
+
+def fixtures_in_category(fixtures_dir: Path, category: ClaimCategory | None) -> list[ClaimFixture]:
+    """One category's fixtures; ``None`` means the 30-claim eval set."""
+    if category is ClaimCategory.ADVERSARIAL:
+        return load_adversarial_fixtures(fixtures_dir)
+    return [
+        f for f in load_all_fixtures(fixtures_dir) if category is None or f.category == category
+    ]
 
 
 def load_fixtures_by_category(fixtures_dir: Path) -> dict[ClaimCategory, list[ClaimFixture]]:
@@ -36,7 +60,7 @@ def load_fixtures_by_category(fixtures_dir: Path) -> dict[ClaimCategory, list[Cl
 
 
 def load_fixture_by_id(fixtures_dir: Path, claim_id: str) -> ClaimFixture:
-    for fixture in iter_fixtures(fixtures_dir):
+    for fixture in load_every_fixture(fixtures_dir):
         if fixture.claim_id == claim_id:
             return fixture
     raise FileNotFoundError(f"no fixture with claim_id={claim_id!r} under {fixtures_dir}")

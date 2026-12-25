@@ -41,6 +41,8 @@ class RunRecord:
     ground_truth: str | None = None
     error: str | None = None
     trace_id: str | None = None
+    source_run_id: str | None = None
+    """Set on a replay: the run whose recorded LLM calls it was served."""
 
 
 @dataclass(frozen=True)
@@ -58,7 +60,7 @@ class StepRecord:
 _RUN_COLUMNS = (
     "run_id, claim_id, status, terminal_reason, step_count, llm_calls, cost_usd, "
     "input_tokens, output_tokens, node_path_json, recommendation, started_at, ended_at, "
-    "ground_truth, error, trace_id"
+    "ground_truth, error, trace_id, source_run_id"
 )
 
 
@@ -80,6 +82,7 @@ def _run_record(row: Any) -> RunRecord:  # a sqlite3 row; columns as in _RUN_COL
         ground_truth=row[13],
         error=row[14],
         trace_id=row[15],
+        source_run_id=row[16],
     )
 
 
@@ -89,11 +92,18 @@ class RunStore:
 
     # --- runs ------------------------------------------------------------
 
-    def create_run(self, *, run_id: str, claim_id: str, ground_truth: str | None = None) -> None:
+    def create_run(
+        self,
+        *,
+        run_id: str,
+        claim_id: str,
+        ground_truth: str | None = None,
+        source_run_id: str | None = None,
+    ) -> None:
         self._conn.execute(
-            "INSERT INTO runs (run_id, claim_id, started_at, status, ground_truth) "
-            "VALUES (?,?,?,?,?)",
-            (run_id, claim_id, _now(), RunStatus.RUNNING.value, ground_truth),
+            "INSERT INTO runs (run_id, claim_id, started_at, status, ground_truth, source_run_id) "
+            "VALUES (?,?,?,?,?,?)",
+            (run_id, claim_id, _now(), RunStatus.RUNNING.value, ground_truth, source_run_id),
         )
         self._conn.commit()
 
@@ -177,9 +187,11 @@ class RunStore:
         claim_id: str | None = None,
         status: RunStatus | None = None,
         limit: int = 100,
+        include_replays: bool = False,
     ) -> list[RunRecord]:
-        """Newest first."""
-        where: list[str] = []
+        """Newest first. Replays are verification runs, so they are left out
+        unless asked for: a replay is never the claim's run of record."""
+        where: list[str] = [] if include_replays else ["source_run_id IS NULL"]
         params: list[object] = []
         if claim_id is not None:
             where.append("claim_id = ?")

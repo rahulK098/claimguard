@@ -10,13 +10,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from claimguard.fixtures import RepairCostBucket, load_all_fixtures, load_repair_cost_benchmarks
+from claimguard.fixtures import RepairCostBucket, load_every_fixture, load_repair_cost_benchmarks
 from claimguard.schemas.claim import DamageCategory, PolicyRecord, PriorClaim
 
 
 class ClaimsSystemData:
     def __init__(self, fixtures_dir: Path, benchmarks_path: Path) -> None:
-        fixtures = load_all_fixtures(fixtures_dir)
+        fixtures = load_every_fixture(fixtures_dir)
 
         self._known_claim_ids: set[str] = {f.claim_id for f in fixtures}
         self._policies_by_number: dict[str, PolicyRecord] = {

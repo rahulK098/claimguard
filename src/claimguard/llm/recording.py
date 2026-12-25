@@ -106,10 +106,11 @@ class ReplayClient:
 
     provider_name = "replay"
 
-    def __init__(self, store: LlmCallStore, source_run_id: str) -> None:
+    def __init__(self, store: LlmCallStore, source_run_id: str, *, start_index: int = 0) -> None:
+        """``start_index`` skips calls already consumed, for a replay forked mid-run."""
         self._source_run_id = source_run_id
         self._records = store.get_llm_calls(source_run_id)
-        self._next_index = 0
+        self._next_index = start_index
 
     async def parse(
         self,

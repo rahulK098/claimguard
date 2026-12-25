@@ -114,6 +114,17 @@ async def test_a_submission_names_exactly_one_claim(
     assert (await api.post("/claims", json=body)).status_code == 422
 
 
+async def test_an_oversized_document_is_refused_before_any_model_sees_it(
+    api: httpx.AsyncClient, settings: Settings
+) -> None:
+    claim = ClaimInput.from_fixture(load_fixture_by_id(settings.fixtures_dir, CLAIM_ID))
+    body = claim.model_dump(mode="json")
+    body["documents"][0]["text"] = "x" * 20_001
+    resp = await api.post("/claims", json={"claim": body})
+    assert resp.status_code == 422
+    assert (await api.get("/runs")).json() == []
+
+
 async def test_an_unknown_fixture_is_404(api: httpx.AsyncClient) -> None:
     assert (await api.post("/claims", json={"fixture_id": "CLM-999"})).status_code == 404
 
@@ -192,6 +203,14 @@ async def test_approving_without_a_recommended_payout_needs_an_amount(
         assert done.status_code == 200
         record = (await api.get(f"/claims/{CLAIM_ID}")).json()["decision_of_record"]
         assert record["payout_usd"] == 900.0
+
+
+async def test_a_payout_above_what_the_policy_can_pay_is_422(api: httpx.AsyncClient) -> None:
+    await _parked(api)
+    resp = await api.post(f"/claims/{CLAIM_ID}/approve", json={"actor": "a", "payout_usd": 1e6})
+    assert resp.status_code == 422
+    assert "more than this claim can pay" in resp.json()["detail"]
+    assert (await api.get(f"/claims/{CLAIM_ID}")).json()["decision_of_record"] is None
 
 
 # --- batch, listing, reports ---------------------------------------------------------

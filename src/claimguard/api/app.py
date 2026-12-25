@@ -14,8 +14,10 @@ from claimguard.api.routes import claims as claim_routes
 from claimguard.api.routes import runs as run_routes
 from claimguard.api.service import ClaimAlreadyDecidedError, Orchestrator
 from claimguard.config import Settings, get_settings
+from claimguard.graph.replay import ReplayError
 from claimguard.graph.runner import (
     ClaimRunner,
+    PayoutExceedsCapError,
     PayoutRequiredError,
     RunNotAwaitingApprovalError,
     RunNotFoundError,
@@ -34,6 +36,8 @@ _ERROR_STATUS: dict[type[Exception], int] = {
     RunNotAwaitingApprovalError: status.HTTP_409_CONFLICT,
     ClaimAlreadyDecidedError: status.HTTP_409_CONFLICT,
     PayoutRequiredError: status.HTTP_422_UNPROCESSABLE_CONTENT,
+    PayoutExceedsCapError: status.HTTP_422_UNPROCESSABLE_CONTENT,
+    ReplayError: status.HTTP_422_UNPROCESSABLE_CONTENT,
 }
 
 

@@ -24,14 +24,15 @@ import tempfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, NoReturn
 
 import httpx
 import typer
 
 from claimguard.config import Settings, get_settings
-from claimguard.fixtures import load_all_fixtures, load_fixture_by_id
-from claimguard.graph.runner import ClaimRunner
+from claimguard.fixtures import fixtures_in_category, load_fixture_by_id
+from claimguard.graph.replay import ReplayError, ReplayResult
+from claimguard.graph.runner import ClaimRunner, RunNotFoundError
 from claimguard.llm.client import LLMClient
 from claimguard.llm.fallback import FallbackLLMClient, build_default_chain
 from claimguard.llm.provider_settings import ProviderSettings
@@ -177,13 +178,9 @@ def batch(
     claims_url: ClaimsUrl = None,
     db: Db = None,
 ) -> None:
-    """Run every fixture (or one category), one after another."""
+    """Run the 30-claim eval set (or one category; `adversarial` for the attack set)."""
     settings = _settings(db)
-    fixtures = [
-        f
-        for f in load_all_fixtures(settings.fixtures_dir)
-        if category is None or f.category == category
-    ]
+    fixtures = fixtures_in_category(settings.fixtures_dir, category)
     results = asyncio.run(
         _run_fixtures(fixtures, settings=settings, claims_url=claims_url, decide=decide)
     )
@@ -203,6 +200,42 @@ def report(db: Db = None) -> None:
     finally:
         conn.close()
     typer.echo(json.dumps(out, indent=2))
+
+
+@app.command()
+def replay(
+    run_id: Annotated[str, typer.Argument(help="The recorded run to replay.")],
+    from_step: Annotated[
+        int,
+        typer.Option(min=0, help="Fork after the first N steps (0: from the claim)."),
+    ] = 0,
+    claims_url: ClaimsUrl = None,
+    db: Db = None,
+) -> None:
+    """Replay a recorded run from its recorded LLM responses; exit 1 if it diverges."""
+    settings = _settings(db)
+
+    async def go() -> ReplayResult:
+        async with (
+            _claims_client(settings, claims_url) as claims,
+            ClaimRunner(settings, llm=_NoLiveCalls(), claims=claims) as runner,
+        ):
+            return await runner.replay(run_id, from_step=from_step)
+
+    try:
+        result = asyncio.run(go())
+    except (RunNotFoundError, ReplayError) as exc:
+        raise typer.BadParameter(str(exc), param_hint="RUN_ID") from exc
+    typer.echo(result.model_dump_json(indent=2))
+    raise typer.Exit(0 if result.identical else 1)
+
+
+class _NoLiveCalls:
+    """The runner's live client during a replay: every call is served from the
+    recording, so reaching this is a bug, not a reason to spend money."""
+
+    async def parse(self, **_kwargs: object) -> NoReturn:
+        raise RuntimeError("a replay must never make a live LLM call")
 
 
 @app.command("trace")

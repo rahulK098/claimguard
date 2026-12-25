@@ -104,6 +104,25 @@ def max_payable_usd(damage_usd: float, policy: PolicyRecord | None) -> float:
     return max(0.0, min(damage_usd, policy.coverage_limit_usd) - policy.deductible_usd)
 
 
+def payout_cap_usd(state: ClaimState) -> float:
+    """The most this claim can pay, computed from facts, never from the model.
+
+    The amount on the claim form, lowered to the extracted estimate if that is
+    smaller (the model can only lower the cap, never raise it), capped at the
+    policy's coverage limit, minus its deductible; and nothing at all unless
+    the policy was in force on the incident date (computed in code by the
+    Investigator). A Reviewer recommendation above this is clamped to it, and
+    a human approval above it is refused.
+    """
+    investigation = state.investigator
+    if investigation is None or not investigation.policy_check.policy_active:
+        return 0.0
+    damage = state.input.reported_damage_usd
+    if state.extractor is not None:
+        damage = min(damage, state.extractor.damage_estimate_usd)
+    return max_payable_usd(damage, state.policy)
+
+
 class Nodes:
     def __init__(self, deps: NodeDeps) -> None:
         self._d = deps
@@ -378,7 +397,7 @@ class Nodes:
                 extraction=state.extractor,
                 investigation=state.investigator,
                 policy=state.policy,
-                max_payable_usd=max_payable_usd(state.extractor.damage_estimate_usd, state.policy),
+                max_payable_usd=payout_cap_usd(state),
                 send_back_count=state.send_back_count,
             ),
             output_model=ReviewerOutput,
@@ -388,7 +407,15 @@ class Nodes:
             return {**out.counters, "llm_failure": out.failure}
         assert isinstance(out.parsed, ReviewerOutput)
         review = out.parsed.model_copy(update={"claim_id": state.input.claim_id})
-        update: Update = {**out.counters, "reviewer": review}
+        update: Update = {**out.counters, "reviewer": review, "payout_capped_from_usd": None}
+        cap = payout_cap_usd(state)
+        asked = review.recommended_payout_usd
+        if asked is not None and asked > cap:
+            # A recommendation is model output, and model output can be talked
+            # into anything by text in a claim document. The policy's terms
+            # are facts: the payout never goes above them.
+            update["reviewer"] = review.model_copy(update={"recommended_payout_usd": cap})
+            update["payout_capped_from_usd"] = asked
         if review.decision == ReviewDecision.SEND_BACK:
             update["send_back_count"] = state.send_back_count + 1
         return update
@@ -489,7 +516,10 @@ def _decision_of(node: Node, state: ClaimState) -> dict[str, object] | None:
         Node.REVIEWER: state.reviewer,
     }.get(node)
     if value is not None:
-        return value.model_dump(mode="json")
+        decision: dict[str, object] = value.model_dump(mode="json")
+        if node is Node.REVIEWER and state.payout_capped_from_usd is not None:
+            decision["payout_capped_from_usd"] = state.payout_capped_from_usd
+        return decision
     if node is Node.HUMAN_GATE and state.gate is not None:
         return {"decision": state.gate.decision.value, "actor": state.gate.actor}
     if node is Node.WRITEBACK:
