@@ -4,6 +4,8 @@ All notable changes to this project are documented here, following [Keep a Chang
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-26
+
 ### Added
 - Project bootstrap: `pyproject.toml` (uv-managed), lockfile, `.python-version` (3.12).
 - `Dockerfile` (multi-stage, non-root runtime) and `docker-compose.yml` (`api`, `claims-system`, `jaeger` services, shared `claimguard-data` volume).
@@ -117,4 +119,5 @@ All notable changes to this project are documented here, following [Keep a Chang
 ### Removed
 - `respx` (dev dependency) — never actually used; every HTTP-calling client in this project accepts an injectable `transport`, so tests use `httpx.MockTransport`/`httpx.ASGITransport` directly instead.
 
-<!-- This repo has a remote (origin -> github.com/rahulK098/claimguard); compare links are omitted here since docs/ itself is not committed. -->
+[Unreleased]: https://github.com/rahulK098/claimguard/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/rahulK098/claimguard/releases/tag/v0.1.0
