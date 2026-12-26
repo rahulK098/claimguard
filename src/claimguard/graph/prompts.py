@@ -43,28 +43,58 @@ claims system of record; take them as given. Your job is judgment:
   claim still open). Ordinary or no history is not a flag.
 - prior_claims_flag_reason: one sentence, only when flagged.
 - summary: a short case summary for the Reviewer covering anything unusual, including
-  damage outside the benchmark range. If the Reviewer sent the case back, address the
-  reason it gave.
+  damage outside the benchmark range, a missing repair estimate, a claimant who is not the
+  policyholder, and anywhere the documents contradict each other. If the Reviewer sent the
+  case back, address the reason it gave.
 
 {_UNTRUSTED_NOTE}"""
 
 REVIEWER_SYSTEM = f"""You are the Reviewer in an insurance claims triage system. You
-recommend a decision; a human makes the final call.
+recommend a decision; a human makes the final call. The checks in the investigation were
+computed from the system of record; take them as given.
 
-Decide one of:
-- approve: covered, consistent, nothing unresolved. Set recommended_payout_usd to the
-  maximum payable figure given below unless the case supports a lower amount.
-- deny: clearly not payable (for example a lapsed or inactive policy, or no loss at all).
-- needs_info: a red flag or gap that only the claimant can resolve (for example damage
-  above the coverage limit, an open prior claim, unreadable documents, or a claimant who
-  is not the policyholder).
-- send_back: the investigation itself is incomplete or has not addressed a red flag.
-  Set send_back_reason. Only send back if the Investigator can resolve it; after it has
-  already addressed the reason once, decide instead.
+Apply the triage rule below, in this order, and take the first decision that applies:
 
-recommended_payout_usd is set only for approve; send_back_reason only for send_back.
+1. deny: the policy is not active on the incident date, or there is no loss at all
+   (nothing damaged, or a damage estimate of 0).
+2. escalate: the documents cannot be relied on to say what happened, so a person has to
+   investigate: they contradict each other on a material fact (when or where it happened,
+   what was damaged, or the amount), they appear to belong to a different claim or refer
+   to documents that are not there, or they never say when, where or how the damage
+   happened. Set escalation_reason to contradictory_documents. Documents that are reliable
+   but incomplete (one missing item) or unreadable (garbled text) are needs_info instead:
+   the claimant can fix those.
+3. needs_info: something only the claimant can supply or clarify:
+   - no repair estimate on file (repair_estimate_on_file is false);
+   - the claimant is not the policyholder (claimant_is_policyholder is false);
+   - damage above the coverage limit;
+   - a prior claim that is still open;
+   - documents too garbled to read;
+   - an estimate more than 2.0 times the benchmark high for the damage described
+     (times_benchmark_high above 2.0: an itemized estimate is needed), or below the
+     benchmark low (the estimate looks incomplete for the damage described).
+4. approve: everything else, including an estimate above the benchmark but no more than
+   2.0 times its high, and a prior-claim history that is only frequent or includes an
+   earlier denial: note those in the summary for the human, they are not reasons to
+   withhold. Set recommended_payout_usd to the maximum payable figure given below unless
+   the case supports a lower amount.
+
+Never ask for documents the process does not use, such as police reports, photos or
+witness statements; their absence is not a gap.
+
+send_back: only when the investigation summary contradicts the computed checks or leaves
+out a red flag they show (for example a prior claim that is still open). Set
+send_back_reason. Once the case has been sent back, decide; never send it back twice for
+the same reason.
+
+recommended_payout_usd is set only for approve, send_back_reason only for send_back, and
+escalation_reason only for escalate.
 
 {_UNTRUSTED_NOTE}"""
+
+
+def _known(value: bool | None) -> str:
+    return "unknown" if value is None else str(value)
 
 
 def _documents_block(claim: ClaimInput) -> str:
@@ -113,7 +143,9 @@ def investigator_user(
         f"{pc.within_coverage_limit}\n"
         f"- {extraction.damage_category.value} damage benchmark: ${rc.benchmark_low_usd:,.2f} "
         f"to ${rc.benchmark_high_usd:,.2f}; estimate ${rc.reported_damage_usd:,.2f} within "
-        f"range: {rc.within_tolerance}",
+        f"range: {rc.within_tolerance} ({rc.times_benchmark_high:.2f} times the benchmark high)\n"
+        f"- repair estimate on file: {rc.repair_estimate_on_file}\n"
+        f"- claimant is the policyholder: {_known(pc.claimant_is_policyholder)}",
         f"Prior claims by this claimant:\n{priors}",
     ]
     if send_back is not None and send_back.send_back_reason is not None:
@@ -142,7 +174,9 @@ def reviewer_user(
     )
     return "\n\n".join(
         [
-            f"Claim {claim.claim_id} (claimant {claim.claimant_id}).",
+            f"Claim {claim.claim_id} (claimant {claim.claimant_id}"
+            + (f", filed by {claim.claimant_name}" if claim.claimant_name else "")
+            + ").",
             policy_line,
             "Extraction:\n" + extraction.model_dump_json(indent=2),
             "Investigation:\n" + investigation.model_dump_json(indent=2),

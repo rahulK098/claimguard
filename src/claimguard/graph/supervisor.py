@@ -63,6 +63,8 @@ def route_after_reviewer(state: ClaimState, limits: Limits) -> Route:
         return _terminate(TerminalReason.LLM_FAILURE)
     if state.reviewer is None:  # pragma: no cover - the node always sets one or the other
         raise RuntimeError("reviewer finished without an output or a failure")
+    if state.reviewer.decision == ReviewDecision.ESCALATE:
+        return _terminate(TerminalReason.ESCALATED)
     if state.reviewer.decision == ReviewDecision.SEND_BACK:
         if loop_guard_tripped(state, limits):
             return _terminate(TerminalReason.LOOP_GUARD)

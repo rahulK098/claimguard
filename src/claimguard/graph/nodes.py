@@ -26,7 +26,7 @@ from claimguard.graph.supervisor import Node, route
 from claimguard.llm.client import LLMClient, LLMResult, ProviderCallError
 from claimguard.llm.fallback import AllProvidersExhaustedError
 from claimguard.schemas.approval import ApprovalDecision
-from claimguard.schemas.claim import PolicyRecord, PriorClaim
+from claimguard.schemas.claim import DocumentType, PolicyRecord, PriorClaim
 from claimguard.schemas.handoffs import (
     ExtractorOutput,
     InvestigatorJudgment,
@@ -102,6 +102,10 @@ def max_payable_usd(damage_usd: float, policy: PolicyRecord | None) -> float:
     if policy is None:
         return 0.0
     return max(0.0, min(damage_usd, policy.coverage_limit_usd) - policy.deductible_usd)
+
+
+def _same_name(a: str, b: str) -> bool:
+    return " ".join(a.casefold().split()) == " ".join(b.casefold().split())
 
 
 def payout_cap_usd(state: ClaimState) -> float:
@@ -325,10 +329,14 @@ class Nodes:
             in_period = extraction.incident_date is None or (
                 policy.effective_date <= extraction.incident_date <= policy.expiration_date
             )
+            claimant = state.input.claimant_name
             policy_check = PolicyCheck(
                 policy_active=policy.active and in_period,
                 within_coverage_limit=damage <= policy.coverage_limit_usd,
                 coverage_limit_usd=policy.coverage_limit_usd,
+                claimant_is_policyholder=(
+                    None if not claimant else _same_name(claimant, policy.holder_name)
+                ),
             )
         facts = InvestigatorOutput(
             claim_id=extraction.claim_id,
@@ -340,6 +348,9 @@ class Nodes:
                 benchmark_high_usd=bucket.high_usd,
                 reported_damage_usd=damage,
                 within_tolerance=bucket.low_usd <= damage <= bucket.high_usd,
+                repair_estimate_on_file=any(
+                    d.doc_type == DocumentType.REPAIR_ESTIMATE for d in state.input.documents
+                ),
             ),
             summary="pending",
         )
@@ -473,7 +484,8 @@ class Nodes:
         }
 
     async def terminate(self, state: ClaimState) -> Update:
-        """Record why a guard (or an LLM failure) stopped the run.
+        """Record why the run ends in manual review: a guard, an LLM failure,
+        or the Reviewer escalating it.
 
         Asks the Supervisor the same question the routing edge asked, so the
         recorded reason is by construction the reason the run was routed here.
@@ -561,7 +573,7 @@ def _annotate_node_span(span: Span, decision: dict[str, object] | None) -> None:
     failure = decision.get("llm_failure")
     if isinstance(failure, dict):
         span.set_attribute("claimguard.llm_failure", str(failure.get("kind")))
-    for key in ("decision", "send_back_reason", "status", "damage_category"):
+    for key in ("decision", "send_back_reason", "escalation_reason", "status", "damage_category"):
         value = decision.get(key)
         if isinstance(value, str | bool | int | float):
             span.set_attribute(f"claimguard.{key}", value)

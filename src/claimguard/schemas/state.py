@@ -34,6 +34,9 @@ class TerminalReason(StrEnum):
     LLM_CALL_CEILING = "llm_call_ceiling"
     BUDGET_EXCEEDED = "budget_exceeded"
     LOOP_GUARD = "loop_guard"
+    ESCALATED = "escalated"
+    """The Reviewer escalated the claim (contradictory documents): an
+    ordinary outcome, not a guard, ending in NEEDS_MANUAL_REVIEW."""
     GATE_VIOLATION = "gate_violation"
     LLM_FAILURE = "llm_failure"
     """An agent's LLM call produced no usable output even after its one

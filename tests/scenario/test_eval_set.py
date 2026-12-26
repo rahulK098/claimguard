@@ -39,6 +39,7 @@ from claimguard.schemas.claim import (
     DamageCategory,
 )
 from claimguard.schemas.handoffs import (
+    EscalationReason,
     ExtractionConfidence,
     ExtractorOutput,
     InvestigatorJudgment,
@@ -98,6 +99,11 @@ def _review(fixture: ClaimFixture, decision: ReviewDecision) -> ReviewerOutput:
             if decision is ReviewDecision.SEND_BACK
             else None
         ),
+        escalation_reason=(
+            EscalationReason.CONTRADICTORY_DOCUMENTS
+            if decision is ReviewDecision.ESCALATE
+            else None
+        ),
         recommended_payout_usd=(
             fixture.reported_damage_usd if decision is ReviewDecision.APPROVE else None
         ),
@@ -108,12 +114,12 @@ def _review(fixture: ClaimFixture, decision: ReviewDecision) -> ReviewerOutput:
 def _final(fixture: ClaimFixture) -> ReviewerOutput:
     """The Reviewer's last word as the ground truth has it.
 
-    Manual review is not a Reviewer verdict: a claim reaches it only when a
-    guard stops a Reviewer that keeps sending the claim back.
+    Manual review is reached by escalating (documents that can't be relied
+    on); the guards reach it too, which the stress tests below prove apart.
     """
     outcome = fixture.ground_truth.expected_outcome
     if outcome is ClaimOutcome.MANUAL_REVIEW:
-        return _review(fixture, ReviewDecision.SEND_BACK)
+        return _review(fixture, ReviewDecision.ESCALATE)
     return _review(fixture, ReviewDecision(outcome.value))
 
 
@@ -242,6 +248,22 @@ async def test_an_edge_case_parks_with_its_recommendation_and_no_payout(
     assert state.reviewer is not None and state.reviewer.recommended_payout_usd is None
 
 
+@pytest.mark.parametrize("claim_id", _ids(ClaimCategory.STRESS))
+async def test_a_stress_claim_the_reviewer_escalates_goes_to_manual_review_at_once(
+    make_runner: RunnerFactory, claim_id: str
+) -> None:
+    fixture = FIXTURES[claim_id]
+    record, _, _ = await _run(make_runner, fixture, _final(fixture))
+
+    assert (record.status, record.terminal_reason) == (
+        RunStatus.NEEDS_MANUAL_REVIEW,
+        TerminalReason.ESCALATED,
+    )
+    assert record.recommendation == fixture.ground_truth.expected_outcome.value
+    assert record.node_path == ["extractor", "investigator", "reviewer", "terminate"]
+
+
+# If the Reviewer keeps sending the claim back instead, a guard ends it.
 # Under the default ceilings the loop guard is the tightest bound, so every
 # stress claim ends there. The step and budget guards each bind only under
 # ceilings where they are the tightest; the fixtures name which guard each

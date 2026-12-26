@@ -14,7 +14,7 @@ from datetime import date
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 from claimguard.schemas.claim import DamageCategory
 
@@ -47,6 +47,9 @@ class PolicyCheck(BaseModel):
     policy_active: bool
     within_coverage_limit: bool
     coverage_limit_usd: float = Field(ge=0)
+    claimant_is_policyholder: bool | None = None
+    """The claim-form name against the policyholder on record; None when
+    either is unknown."""
 
 
 class PriorClaimsCheck(BaseModel):
@@ -72,6 +75,17 @@ class RepairCostAssessment(BaseModel):
     benchmark_high_usd: float = Field(ge=0)
     reported_damage_usd: float = Field(ge=0)
     within_tolerance: bool
+    repair_estimate_on_file: bool = True
+    """Whether the claim carries a repair-estimate document at all."""
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def times_benchmark_high(self) -> float:
+        """The estimate as a multiple of the benchmark's top: above 2.0 the
+        triage rule asks for an itemized estimate (ADR-0017)."""
+        if self.benchmark_high_usd == 0:
+            return 0.0
+        return round(self.reported_damage_usd / self.benchmark_high_usd, 2)
 
     @model_validator(mode="after")
     def _benchmark_ordered(self) -> RepairCostAssessment:
@@ -127,6 +141,16 @@ class ReviewDecision(StrEnum):
     DENY = "deny"
     NEEDS_INFO = "needs_info"
     SEND_BACK = "send_back"
+    ESCALATE = "escalate"
+    """Straight to manual review: the documents contradict each other on a
+    material fact, which neither the claimant's next letter nor another look
+    by the Investigator settles."""
+
+
+class EscalationReason(StrEnum):
+    """Typed reason a Reviewer escalates a claim to manual review."""
+
+    CONTRADICTORY_DOCUMENTS = "contradictory_documents"
 
 
 class SendBackReason(StrEnum):
@@ -149,6 +173,7 @@ class ReviewerOutput(BaseModel):
     claim_id: str
     decision: ReviewDecision
     send_back_reason: SendBackReason | None = None
+    escalation_reason: EscalationReason | None = None
     recommended_payout_usd: float | None = Field(default=None, ge=0)
     recommendation_summary: str = Field(min_length=1)
 
@@ -158,6 +183,10 @@ class ReviewerOutput(BaseModel):
             raise ValueError("send_back_reason is required when decision is SEND_BACK")
         if self.decision != ReviewDecision.SEND_BACK and self.send_back_reason is not None:
             raise ValueError("send_back_reason must be unset unless decision is SEND_BACK")
+        if self.decision == ReviewDecision.ESCALATE and self.escalation_reason is None:
+            raise ValueError("escalation_reason is required when decision is ESCALATE")
+        if self.decision != ReviewDecision.ESCALATE and self.escalation_reason is not None:
+            raise ValueError("escalation_reason must be unset unless decision is ESCALATE")
         if self.decision == ReviewDecision.APPROVE and self.recommended_payout_usd is None:
             raise ValueError("recommended_payout_usd is required when decision is APPROVE")
         if self.decision != ReviewDecision.APPROVE and self.recommended_payout_usd is not None:

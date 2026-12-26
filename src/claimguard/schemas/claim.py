@@ -116,6 +116,12 @@ class GroundTruth(BaseModel):
     expected_send_backs_min: int = Field(default=0, ge=0, le=2)
     expected_terminal_reason: TerminalReason | None = None
     notes: str = ""
+    original_expected_outcome: ClaimOutcome | None = None
+    """Set when the label was changed after Phase 1 to follow the stated
+    triage rule (ADR-0017): the label it had before, so the original score
+    can still be reported."""
+    revision: str | None = None
+    """What was corrected in this fixture after Phase 1, and why."""
 
 
 class ClaimFixture(BaseModel):
@@ -148,6 +154,9 @@ class ClaimInput(BaseModel):
     claim_id: str
     policy_number: str
     claimant_id: str
+    claimant_name: str | None = None
+    """The name the claim was filed under, from the claim form. Compared in
+    code with the policyholder's name on record."""
     reported_damage_usd: float = Field(ge=0)
     documents: list[ClaimDocument] = Field(min_length=1, max_length=3)
 
@@ -157,6 +166,7 @@ class ClaimInput(BaseModel):
             claim_id=fixture.claim_id,
             policy_number=fixture.policy.policy_number,
             claimant_id=fixture.claimant.claimant_id,
+            claimant_name=fixture.claimant.name,
             reported_damage_usd=fixture.reported_damage_usd,
             documents=fixture.documents,
         )

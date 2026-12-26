@@ -21,6 +21,7 @@ from claimguard.schemas.claim import (
     PriorClaimStatus,
 )
 from claimguard.schemas.handoffs import (
+    EscalationReason,
     ExtractionConfidence,
     ExtractorOutput,
     InvestigatorOutput,
@@ -118,6 +119,7 @@ CHECKPOINT_TYPES: list[type] = [
     ReviewerOutput,
     ReviewDecision,
     SendBackReason,
+    EscalationReason,
     LLMFailure,
     LLMFailureKind,
     ApprovalDecision,

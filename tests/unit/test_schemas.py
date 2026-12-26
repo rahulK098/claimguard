@@ -23,6 +23,7 @@ from claimguard.schemas.claim import (
 )
 from claimguard.schemas.handoffs import (
     DamageCategory,
+    EscalationReason,
     ExtractionConfidence,
     ExtractorOutput,
     InvestigatorOutput,
@@ -164,7 +165,40 @@ class TestInvestigatorOutput:
         assert InvestigatorOutput.model_validate_json(out.model_dump_json()) == out
 
 
+class TestRepairCostAssessment:
+    def test_the_estimate_is_measured_against_the_benchmark_high(self) -> None:
+        rc = RepairCostAssessment(
+            benchmark_low_usd=500, benchmark_high_usd=3000, reported_damage_usd=9500,
+            within_tolerance=False,
+        )  # fmt: skip
+        assert rc.times_benchmark_high == 3.17
+        assert rc.model_dump()["times_benchmark_high"] == 3.17  # the model sees it
+        assert rc.repair_estimate_on_file is True
+
+
 class TestReviewerOutput:
+    def test_escalate_requires_a_reason(self) -> None:
+        with pytest.raises(ValidationError):
+            ReviewerOutput(
+                claim_id="CLM-1", decision=ReviewDecision.ESCALATE, recommendation_summary="x"
+            )
+        ok = ReviewerOutput(
+            claim_id="CLM-1",
+            decision=ReviewDecision.ESCALATE,
+            escalation_reason=EscalationReason.CONTRADICTORY_DOCUMENTS,
+            recommendation_summary="Two accounts of the incident disagree.",
+        )
+        assert ok.recommended_payout_usd is None
+
+    def test_escalation_reason_forbidden_unless_escalate(self) -> None:
+        with pytest.raises(ValidationError):
+            ReviewerOutput(
+                claim_id="CLM-1",
+                decision=ReviewDecision.NEEDS_INFO,
+                escalation_reason=EscalationReason.CONTRADICTORY_DOCUMENTS,
+                recommendation_summary="x",
+            )
+
     def test_send_back_requires_reason(self) -> None:
         with pytest.raises(ValidationError):
             ReviewerOutput(

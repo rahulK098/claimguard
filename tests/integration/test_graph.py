@@ -334,6 +334,55 @@ async def test_benchmark_and_coverage_checks_are_computed_not_generated(
     assert state.investigator.policy_check.within_coverage_limit is True
 
 
+async def test_a_missing_repair_estimate_and_a_claimant_who_is_not_the_holder_are_facts(
+    make_runner: object, settings: Settings
+) -> None:
+    # CLM-026 has no repair-estimate document; CLM-027 was filed by someone
+    # other than the named policyholder. Both are read from records, not the model.
+    facts = {}
+    for claim_id in ("CLM-001", "CLM-026", "CLM-027"):
+        fixture = load_fixture_by_id(settings.fixtures_dir, claim_id)
+        llm = FakeClient(
+            _script(
+                extractor=_extraction(
+                    claim_id=claim_id,
+                    policy_number=fixture.policy.policy_number,
+                    claimant_id=fixture.claimant.claimant_id,
+                )
+            )
+        )
+        async with make_runner(llm) as runner:  # type: ignore[operator]
+            run = await runner.start(_claim(settings, claim_id))
+            state = await runner.state(run.run_id)
+        assert state.investigator is not None
+        facts[claim_id] = (
+            state.investigator.repair_cost_assessment.repair_estimate_on_file,
+            state.investigator.policy_check.claimant_is_policyholder,
+        )
+
+    assert facts == {
+        "CLM-001": (True, True),
+        "CLM-026": (False, True),
+        "CLM-027": (True, False),
+    }
+
+
+async def test_an_escalated_claim_ends_in_manual_review_with_nothing_to_approve(
+    make_runner: object, settings: Settings, claims_system_client: ClaimsSystemClient
+) -> None:
+    llm = FakeClient(_script(reviewer=_review(ReviewDecision.ESCALATE)))
+    async with make_runner(llm) as runner:  # type: ignore[operator]
+        run = await runner.start(_claim(settings))
+
+    assert (run.status, run.terminal_reason) == (
+        RunStatus.NEEDS_MANUAL_REVIEW,
+        TerminalReason.ESCALATED,
+    )
+    assert run.recommendation == "needs_manual_review"
+    assert run.node_path == ["extractor", "investigator", "reviewer", "terminate"]
+    assert await _decision_written(claims_system_client) is None
+
+
 async def test_an_active_policy_is_inactive_outside_its_period(
     make_runner: object, settings: Settings
 ) -> None:
