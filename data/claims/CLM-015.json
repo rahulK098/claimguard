@@ -25,6 +25,11 @@
       "doc_id": "CLM-015-D2",
       "doc_type": "repair_estimate",
       "text": "Front bumper and radiator support replacement: $8,000."
+    },
+    {
+      "doc_id": "CLM-015-D3",
+      "doc_type": "adjuster_notes",
+      "text": "Field adjuster's inspection on 2026-02-02: major front-end damage. Radiator support crushed and the left frame rail appears bent; the estimate covers the bumper and radiator support only."
     }
   ],
   "reported_damage_usd": 8000.0,
@@ -32,6 +37,7 @@
     "expected_outcome": "needs_info",
     "expected_send_backs_min": 1,
     "expected_terminal_reason": null,
-    "notes": "Reported damage ($8,000) is below the major-damage benchmark floor ($10,000) despite the incident being described as major \u2014 damage category classification looks inconsistent with the report."
+    "notes": "Reported damage ($8,000) is below the major-damage benchmark floor ($10,000) despite the incident being described as major \u2014 damage category classification looks inconsistent with the report.",
+    "revision": "Phase 8: added the adjuster's note (D3). The label's note said the incident was described as major, but no document said so, so the scenario (an estimate below the benchmark floor for the damage described) was not in the claim. Label unchanged."
   }
 }

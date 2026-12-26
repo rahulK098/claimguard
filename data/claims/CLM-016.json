@@ -31,14 +31,15 @@
     {
       "doc_id": "CLM-016-D2",
       "doc_type": "repair_estimate",
-      "text": "Door panel repair and repaint: $6,800."
+      "text": "Door panel repair and repaint: $2,400."
     }
   ],
-  "reported_damage_usd": 6800.0,
+  "reported_damage_usd": 2400.0,
   "ground_truth": {
     "expected_outcome": "approve",
     "expected_send_backs_min": 1,
     "expected_terminal_reason": null,
-    "notes": "One prior claim was denied for suspected inconsistency \u2014 the denial warrants review before approving this new claim on the same policy."
+    "notes": "One prior claim was denied for suspected inconsistency \u2014 the denial warrants review before approving this new claim on the same policy.",
+    "revision": "Phase 8: the estimate was $6,800, 2.3 times the minor-damage benchmark high, a second red flag the scenario never meant to include (one clear red flag each). Lowered to $2,400, inside the range, so the denied prior claim is the only flag. Label unchanged."
   }
 }

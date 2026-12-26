@@ -15,6 +15,7 @@ from claimguard.graph.supervisor import (
 )
 from claimguard.schemas.claim import ClaimDocument, ClaimInput, DocumentType
 from claimguard.schemas.handoffs import (
+    EscalationReason,
     LLMFailure,
     LLMFailureKind,
     ReviewDecision,
@@ -44,6 +45,11 @@ def _review(decision: ReviewDecision) -> ReviewerOutput:
         decision=decision,
         send_back_reason=(
             SendBackReason.INSUFFICIENT_DETAIL if decision == ReviewDecision.SEND_BACK else None
+        ),
+        escalation_reason=(
+            EscalationReason.CONTRADICTORY_DOCUMENTS
+            if decision == ReviewDecision.ESCALATE
+            else None
         ),
         recommended_payout_usd=100 if decision == ReviewDecision.APPROVE else None,
         recommendation_summary="s",
@@ -121,6 +127,11 @@ class TestRouting:
         assert (
             route_after_reviewer(_state(reviewer=_review(decision)), LIMITS).to is Node.HUMAN_GATE
         )
+
+    def test_escalate_ends_the_run_without_the_human_gate(self) -> None:
+        # Nothing to approve: an escalated claim goes to manual review.
+        r = route_after_reviewer(_state(reviewer=_review(ReviewDecision.ESCALATE)), LIMITS)
+        assert (r.to, r.reason) == (Node.TERMINATE, TerminalReason.ESCALATED)
 
     def test_send_back_returns_to_the_investigator(self) -> None:
         state = _state(reviewer=_review(ReviewDecision.SEND_BACK), send_back_count=2)

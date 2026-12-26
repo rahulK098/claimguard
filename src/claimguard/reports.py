@@ -7,6 +7,7 @@ Read-only SQL over `runs` and `llm_calls`, shared by `GET /reports/*` and
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Collection
 
 from pydantic import BaseModel
 
@@ -89,7 +90,14 @@ def cost_report(conn: sqlite3.Connection) -> CostReport:
     )
 
 
-def accuracy_report(conn: sqlite3.Connection) -> AccuracyReport:
+def accuracy_report(
+    conn: sqlite3.Connection, *, claim_ids: Collection[str] | None = None
+) -> AccuracyReport:
+    """Grade the latest run per claim against its ground truth.
+
+    ``claim_ids`` limits grading to those claims (the results report grades
+    only the 30-claim eval set, not the adversarial set).
+    """
     # The latest run per claim that has both a ground truth and a
     # recommendation. A run parked at the gate counts: the Reviewer's
     # recommendation is what is graded, not the human's decision.
@@ -108,6 +116,9 @@ def accuracy_report(conn: sqlite3.Connection) -> AccuracyReport:
         ORDER BY claim_id
         """
     ).fetchall()
+    if claim_ids is not None:
+        wanted = set(claim_ids)
+        rows = [row for row in rows if row[0] in wanted]
     confusion: dict[str, dict[str, int]] = {}
     misses: list[dict[str, str]] = []
     for claim_id, run_id, expected, got in rows:

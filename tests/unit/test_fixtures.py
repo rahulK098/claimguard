@@ -13,7 +13,7 @@ from claimguard.fixtures import (
     load_fixtures_by_category,
     load_repair_cost_benchmarks,
 )
-from claimguard.schemas.claim import ClaimCategory, DamageCategory
+from claimguard.schemas.claim import ClaimCategory, ClaimOutcome, DamageCategory
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURES_DIR = REPO_ROOT / "data" / "claims"
@@ -122,3 +122,20 @@ def test_adversarial_claims_use_records_of_their_own() -> None:
 
 def test_an_adversarial_claim_is_found_by_id() -> None:
     assert load_fixture_by_id(FIXTURES_DIR, "ADV-003").policy.policy_number == "POL-9003"
+
+
+# --- corrections after Phase 1 (ADR-0017) ------------------------------------------
+
+
+def test_every_correction_after_phase_1_is_recorded_on_the_fixture() -> None:
+    revised = {
+        f.claim_id: f.ground_truth
+        for f in load_all_fixtures(FIXTURES_DIR)
+        if f.ground_truth.revision is not None
+    }
+    assert set(revised) == {"CLM-011", "CLM-015", "CLM-016", "CLM-020"}
+    relabeled = {cid: gt.original_expected_outcome for cid, gt in revised.items()
+                 if gt.original_expected_outcome is not None}  # fmt: skip
+    assert relabeled == {"CLM-011": ClaimOutcome.APPROVE, "CLM-020": ClaimOutcome.APPROVE}
+    for gt in revised.values():
+        assert gt.revision is not None and gt.revision.startswith("Phase 8")

@@ -37,6 +37,7 @@ from claimguard.llm.client import LLMClient
 from claimguard.llm.fallback import FallbackLLMClient, build_default_chain
 from claimguard.llm.provider_settings import ProviderSettings
 from claimguard.reports import accuracy_report, cost_report
+from claimguard.results import collect, write_results
 from claimguard.schemas.approval import ApprovalDecision, ApprovalRequest
 from claimguard.schemas.claim import ClaimCategory, ClaimFixture, ClaimInput
 from claimguard.schemas.state import RunStatus
@@ -188,18 +189,34 @@ def batch(
 
 
 @app.command()
-def report(db: Db = None) -> None:
-    """Cost and accuracy over every run in the database, as JSON."""
+def report(
+    db: Db = None,
+    out: Annotated[
+        Path | None,
+        typer.Option(
+            help="Write the results folder here (runs.csv, accuracy.md, cost_report.md, "
+            "cost_chart.png) instead of printing JSON."
+        ),
+    ] = None,
+) -> None:
+    """Cost and accuracy over every run in the database, as JSON or a results folder."""
     settings = _settings(db)
     conn = connect(settings.db_path)
     try:
-        out = {
+        if out is not None:
+            results = collect(conn, settings.fixtures_dir, budget_usd=settings.budget_usd)
+            for path in write_results(results, out):
+                typer.echo(f"wrote {path}")
+            acc = results.accuracy
+            typer.echo(f"eval set: {acc.correct}/{acc.graded} correct")
+            return
+        report_json = {
             "cost": cost_report(conn).model_dump(mode="json"),
             "accuracy": accuracy_report(conn).model_dump(mode="json"),
         }
     finally:
         conn.close()
-    typer.echo(json.dumps(out, indent=2))
+    typer.echo(json.dumps(report_json, indent=2))
 
 
 @app.command()

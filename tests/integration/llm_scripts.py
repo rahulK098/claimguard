@@ -8,6 +8,7 @@ from datetime import date
 from claimguard.llm.fake import Outcome
 from claimguard.schemas.claim import DamageCategory
 from claimguard.schemas.handoffs import (
+    EscalationReason,
     ExtractionConfidence,
     ExtractorOutput,
     InvestigatorJudgment,
@@ -42,6 +43,11 @@ def _review(decision: ReviewDecision) -> ReviewerOutput:
         decision=decision,
         send_back_reason=(
             SendBackReason.INSUFFICIENT_DETAIL if decision == ReviewDecision.SEND_BACK else None
+        ),
+        escalation_reason=(
+            EscalationReason.CONTRADICTORY_DOCUMENTS
+            if decision == ReviewDecision.ESCALATE
+            else None
         ),
         recommended_payout_usd=1600 if decision == ReviewDecision.APPROVE else None,
         recommendation_summary="Reviewed.",
